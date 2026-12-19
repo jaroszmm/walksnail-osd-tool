@@ -42,6 +42,28 @@ impl Encoder {
         }
     }
 
+    /// Part of the encoder name after the codec, e.g. `nvenc` for `hevc_nvenc`.
+    /// Software encoders (`libx264`, `libx265`) have none.
+    fn backend_name(&self) -> &str {
+        self.name.split_once('_').map(|(_, backend)| backend).unwrap_or("")
+    }
+
+    /// Pick an encoder that produces `codec`. The `current` encoder is kept when it already does.
+    /// Otherwise prefer the same backend (`hevc_nvenc` -> `h264_nvenc`), then any hardware encoder,
+    /// then any other detected encoder. Returns `None` when no detected encoder supports the codec.
+    pub fn matching_codec(current: &Encoder, codec: &Codec, available: &[Encoder]) -> Option<Encoder> {
+        if &current.codec == codec {
+            return Some(current.clone());
+        }
+        let mut candidates = available.iter().filter(|e| e.detected && &e.codec == codec);
+        candidates
+            .clone()
+            .find(|e| e.backend_name() == current.backend_name())
+            .or_else(|| candidates.clone().find(|e| e.hardware))
+            .or_else(|| candidates.next())
+            .cloned()
+    }
+
     #[tracing::instrument(ret)]
     pub fn get_available_encoders(ffmpeg_path: &PathBuf) -> Vec<Self> {
         #[rustfmt::skip]

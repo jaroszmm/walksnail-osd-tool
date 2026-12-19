@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::Duration};
 
 use ffprobe::FfProbe;
 
-use super::error::VideoInfoError;
+use super::{error::VideoInfoError, Codec};
 
 #[derive(Debug)]
 pub struct VideoInfo {
@@ -12,6 +12,8 @@ pub struct VideoInfo {
     pub bitrate: u32,
     pub duration: Duration,
     pub total_frames: u32,
+    /// Codec of the input video, `None` when it is not H.264 or H.265.
+    pub codec: Option<Codec>,
 }
 
 impl VideoInfo {
@@ -59,6 +61,12 @@ impl TryFrom<FfProbe> for VideoInfo {
 
         let total_frames = (frame_rate * duration.as_secs_f32()) as u32;
 
+        let codec = stream.codec_name.as_deref().and_then(|name| match name {
+            "h264" => Some(Codec::H264),
+            "hevc" => Some(Codec::H265),
+            _ => None,
+        });
+
         Ok(Self {
             width,
             height,
@@ -66,6 +74,7 @@ impl TryFrom<FfProbe> for VideoInfo {
             bitrate,
             duration,
             total_frames,
+            codec,
         })
     }
 }

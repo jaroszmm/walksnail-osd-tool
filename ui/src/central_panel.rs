@@ -143,7 +143,7 @@ impl WalksnailOsdTool {
                         ui.end_row();
 
                         ui.label("Auto-hide altitude")
-                            .on_hover_text(tooltip_text("Automatically detect the altitude in the OSD and do not render it. Supported for INAV, ArduPilot and Betaflight OSD files."));
+                            .on_hover_text(tooltip_text("Automatically detect the altitude in the OSD and do not render it. This includes the max altitude row on the stats screen (INAV and Betaflight). Supported for INAV, ArduPilot and Betaflight OSD files."));
                         ui.horizontal(|ui| {
                             changed |= ui
                                 .add(Checkbox::without_text(&mut self.osd_options.auto_mask_altitude))
@@ -392,12 +392,45 @@ impl WalksnailOsdTool {
                         });
                         ui.end_row();
 
+                        ui.label("Match source video")
+                            .on_hover_text(tooltip_text("Render with the same codec, resolution, frame rate and bitrate as the input video, so nothing is scaled and the encoder does no more work than needed. If the selected encoder uses a different codec than the input video, an encoder with the right codec is picked automatically (same hardware vendor first)."));
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .add(Checkbox::without_text(&mut self.render_settings.match_source))
+                                .changed();
+                            if self.render_settings.match_source {
+                                if let Some(info) = &self.video_info {
+                                    let resolved = self.render_settings.for_video(info, &self.encoders);
+                                    ui.label(format!(
+                                        "{}x{} @ {:.2} fps, {:.1} Mbps, {}",
+                                        info.width,
+                                        info.height,
+                                        info.frame_rate,
+                                        info.bitrate as f32 / 1_000_000.0,
+                                        resolved.encoder.name
+                                    ));
+                                }
+                            }
+                        });
+                        ui.end_row();
+
+                        let match_source = self.render_settings.match_source;
+
                         ui.label("Encoding bitrate").on_hover_text(tooltip_text("Target bitrate of the rendered video."));
-                        changed |= ui.add(Slider::new(&mut self.render_settings.bitrate_mbps, 0..=160).text("Mbps")).changed();
+                        changed |= ui
+                            .add_enabled(
+                                !match_source,
+                                Slider::new(&mut self.render_settings.bitrate_mbps, 0..=160).text("Mbps"),
+                            )
+                            .on_disabled_hover_text(tooltip_text("The bitrate of the input video is used."))
+                            .changed();
                         ui.end_row();
 
                         ui.label("Upscale to 1440p").on_hover_text(tooltip_text("Upscale the output video to 1440p to get better quality after uplaoding to YouTube."));
-                        changed |= ui.add(Checkbox::without_text(&mut self.render_settings.upscale)).changed();
+                        changed |= ui
+                            .add_enabled(!match_source, Checkbox::without_text(&mut self.render_settings.upscale))
+                            .on_disabled_hover_text(tooltip_text("The output has the resolution of the input video."))
+                            .changed();
                         ui.end_row();
 
                         ui.label("Chroma key").on_hover_text(tooltip_text("Render the video with a chroma key instead of the input video so the OSD can be overlay in video editing software."));

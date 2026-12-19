@@ -40,10 +40,10 @@ pub fn start_video_render(
         video_info.width,
         video_info.height,
         video_info.frame_rate,
-        render_settings.bitrate_mbps,
+        render_settings.bitrate_kbps(video_info),
         &render_settings.encoder,
         output_video,
-        render_settings.upscale,
+        render_settings.upscale_enabled(),
     )?;
 
     // Channels to communicate with ffmpeg handler thread
@@ -116,7 +116,7 @@ pub fn spawn_encoder(
     width: u32,
     height: u32,
     frame_rate: f32,
-    bitrate_mbps: u32,
+    bitrate_kbps: u32,
     video_encoder: &Encoder,
     output_video: &PathBuf,
     upscale: bool,
@@ -138,7 +138,7 @@ pub fn spawn_encoder(
     encoder_command
         .pix_fmt("yuv420p")
         .codec_video(&video_encoder.name)
-        .args(["-b:v", &format!("{}M", bitrate_mbps)])
+        .args(["-b:v", &format!("{}k", bitrate_kbps)])
         .args(&video_encoder.extra_args)
         .overwrite()
         .output(output_video.to_str().unwrap());

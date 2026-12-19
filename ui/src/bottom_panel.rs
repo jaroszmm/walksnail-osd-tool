@@ -43,6 +43,8 @@ impl WalksnailOsdTool {
                     } else {
                         1.0
                     };
+                    // When matching the source video this picks an encoder with the codec of the input video
+                    let render_settings = self.render_settings.for_video(video_info, &self.encoders);
                     match start_video_render(
                         &self.dependencies.ffmpeg_path,
                         video_path,
@@ -54,7 +56,7 @@ impl WalksnailOsdTool {
                         &self.osd_options,
                         &self.srt_options,
                         video_info,
-                        &self.render_settings,
+                        &render_settings,
                     ) {
                         Ok((to_ffmpeg_sender, from_ffmpeg_receiver)) => {
                             self.to_ffmpeg_sender = Some(to_ffmpeg_sender);
