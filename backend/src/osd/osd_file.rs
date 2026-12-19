@@ -32,11 +32,9 @@ impl OsdFile {
             .map(|frame_bytes| frame_bytes.try_into().unwrap())
             .collect::<Vec<Frame>>();
 
-        // Find the GPS coordinates and altitude in every frame so they can be hidden automatically
+        // Find the GPS coordinates, altitude and home distance in every frame so they can be hidden
         for frame in &mut frames {
-            let masks = auto_mask::detect(&frame.glyphs, &fc_firmware);
-            frame.auto_masked_gps = masks.gps;
-            frame.auto_masked_altitude = masks.altitude;
+            frame.auto_masks = auto_mask::detect(&frame.glyphs, &fc_firmware);
         }
 
         let frame_interval = (frames.last().unwrap().time_millis - frames.first().unwrap().time_millis) as f32
@@ -98,13 +96,14 @@ mod tests {
 
         assert_eq!(osd.frame_count, 2);
         for frame in &osd.frames {
-            assert_eq!(frame.auto_masked_gps.len(), 6);
-            assert_eq!(frame.auto_masked_altitude.len(), 3);
-            assert!(frame.auto_masked_gps.contains(&Coordinates { x: 4, y: 3 }));
-            assert!(frame.auto_masked_altitude.contains(&Coordinates { x: 22, y: 10 }));
+            let masks = &frame.auto_masks;
+            assert_eq!(masks.gps.len(), 6);
+            assert_eq!(masks.altitude.len(), 3);
+            assert!(masks.gps.contains(&Coordinates { x: 4, y: 3 }));
+            assert!(masks.altitude.contains(&Coordinates { x: 22, y: 10 }));
             // battery voltage is untouched
-            assert!(!frame.auto_masked_gps.contains(&Coordinates { x: 30, y: 15 }));
-            assert!(!frame.auto_masked_altitude.contains(&Coordinates { x: 30, y: 15 }));
+            assert!(!masks.gps.contains(&Coordinates { x: 30, y: 15 }));
+            assert!(!masks.altitude.contains(&Coordinates { x: 30, y: 15 }));
         }
     }
 }

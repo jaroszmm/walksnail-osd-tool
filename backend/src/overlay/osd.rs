@@ -20,13 +20,14 @@ pub fn get_character_size(lines: u32) -> CharacterSize {
 pub fn overlay_osd(image: &mut RgbaImage, osd_frame: &osd::Frame, font: &font::FontFile, osd_options: &OsdOptions) {
     // TODO: check if this can be run in parallel
     let osd_character_size = get_character_size(image.height());
-    for character in &osd_frame.glyphs {
+    let masks = &osd_frame.auto_masks;
+    // The glyphs of the frame that are not hidden, followed by the text that replaces hidden stats values
+    let visible_glyphs = osd_frame
+        .glyphs
+        .iter()
+        .filter(|glyph| !masks.is_hidden(&glyph.grid_position, osd_options));
+    for character in visible_glyphs.chain(masks.replacements(osd_options)) {
         if character.index == 0 || osd_options.get_mask(&character.grid_position) {
-            continue;
-        }
-        if (osd_options.auto_mask_gps && osd_frame.auto_masked_gps.contains(&character.grid_position))
-            || (osd_options.auto_mask_altitude && osd_frame.auto_masked_altitude.contains(&character.grid_position))
-        {
             continue;
         }
         if let Some(character_image) = font.get_character(character.index as usize, &osd_character_size) {

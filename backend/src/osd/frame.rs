@@ -1,6 +1,7 @@
-use std::{collections::HashSet, fmt::Debug};
+use std::fmt::Debug;
 
 use super::{
+    auto_mask::AutoMasks,
     error::OsdFileError,
     glyph::{Glyph, GridPosition},
 };
@@ -14,10 +15,8 @@ pub(super) const GRID_HEIGHT: usize = 20;
 pub struct Frame {
     pub time_millis: u32,
     pub glyphs: Vec<Glyph>,
-    /// Grid positions of GPS coordinates found in this frame (filled in when the OSD file is opened).
-    pub auto_masked_gps: HashSet<GridPosition>,
-    /// Grid positions of the altitude found in this frame (filled in when the OSD file is opened).
-    pub auto_masked_altitude: HashSet<GridPosition>,
+    /// What can be hidden in this frame (filled in when the OSD file is opened).
+    pub auto_masks: AutoMasks,
 }
 
 impl TryFrom<&[u8]> for Frame {
@@ -50,8 +49,7 @@ impl TryFrom<&[u8]> for Frame {
         Ok(Self {
             time_millis,
             glyphs,
-            auto_masked_gps: HashSet::new(),
-            auto_masked_altitude: HashSet::new(),
+            auto_masks: AutoMasks::default(),
         })
     }
 }

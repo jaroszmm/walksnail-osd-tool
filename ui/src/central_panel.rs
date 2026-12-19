@@ -133,21 +133,39 @@ impl WalksnailOsdTool {
                         });
                         ui.end_row();
 
-                        ui.label("Auto-hide GPS")
-                            .on_hover_text(tooltip_text("Automatically detect the GPS latitude and longitude in the OSD and do not render them. Supported for INAV, ArduPilot and Betaflight OSD files."));
+                        ui.label("FAA mode").on_hover_text(tooltip_text(
+                            "Ticks all the hide options below. During the flight the GPS coordinates, the altitude and the distance to home are not rendered. On the stats screen the max altitude and the max distance from home are replaced with FCKFAA.",
+                        ));
+                        let mut faa_mode = self.osd_options.faa_mode();
+                        if ui.add(Checkbox::without_text(&mut faa_mode)).changed() {
+                            self.osd_options.set_faa_mode(faa_mode);
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Hide GPS").on_hover_text(tooltip_text(
+                            "Automatically detect the GPS latitude and longitude during the flight and do not render them. Supported for INAV, ArduPilot and Betaflight OSD files.",
+                        ));
                         ui.horizontal(|ui| {
-                            changed |= ui
-                                .add(Checkbox::without_text(&mut self.osd_options.auto_mask_gps))
-                                .changed()
+                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_gps, "Flight").changed();
                         });
                         ui.end_row();
 
-                        ui.label("Auto-hide altitude")
-                            .on_hover_text(tooltip_text("Automatically detect the altitude in the OSD and do not render it. This includes the max altitude row on the stats screen (INAV and Betaflight). Supported for INAV, ArduPilot and Betaflight OSD files."));
+                        ui.label("Hide altitude").on_hover_text(tooltip_text(
+                            "Flight: do not render the altitude during the flight. Stats: replace the max altitude on the stats screen with FCKFAA (INAV and Betaflight).",
+                        ));
                         ui.horizontal(|ui| {
-                            changed |= ui
-                                .add(Checkbox::without_text(&mut self.osd_options.auto_mask_altitude))
-                                .changed()
+                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_altitude, "Flight").changed();
+                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_altitude, "Stats").changed();
+                        });
+                        ui.end_row();
+
+                        ui.label("Hide home distance").on_hover_text(tooltip_text(
+                            "Flight: do not render the distance to home during the flight. Stats: replace the max distance from home on the stats screen with FCKFAA (INAV and Betaflight).",
+                        ));
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_home_distance, "Flight").changed();
+                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_home_distance, "Stats").changed();
                         });
                         ui.end_row();
                     });
@@ -330,7 +348,7 @@ impl WalksnailOsdTool {
             }
         }
 
-        let line_stroke = Stroke::new(1.0, Color32::GRAY.gamma_multiply(0.5));
+        let line_stroke = Stroke::new(1.0_f32, Color32::GRAY.gamma_multiply(0.5));
 
         for i in 0..=53 {
             let x = top_left.x + i as f32 * cell_width + horizontal_offset;

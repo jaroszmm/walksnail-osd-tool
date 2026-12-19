@@ -1,10 +1,11 @@
-//! Automatic detection of privacy sensitive OSD elements (GPS coordinates and altitude).
+//! Automatic detection of privacy sensitive OSD elements: GPS coordinates, altitude and the
+//! distance to home, both in the flight OSD and on the stats screen shown at the end of the flight.
 //!
 //! The `.osd` file only contains glyph indices (a 53x20 grid), not the text that
 //! was drawn. Every flight controller firmware prints these elements with a
 //! dedicated symbol glyph (for example the "LAT" icon in front of the latitude),
 //! so we can find them by looking for that symbol and then also hiding the number
-//! glyphs that belong to it.
+//! glyphs that belong to it. The stats screen is plain text so its rows are found by their label.
 //!
 //! Symbol codes were taken from the firmware sources:
 //! - INAV:      `src/main/drivers/osd_symbols.h`
@@ -17,13 +18,62 @@ use super::{
     fc_firmware::FcFirmware,
     frame::{GRID_HEIGHT, GRID_WIDTH},
     glyph::{Glyph, GridPosition},
+    options::OsdOptions,
 };
 
-/// Grid positions that should be hidden for one OSD frame.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// Text that is drawn instead of a value that is hidden on the stats screen.
+pub const STATS_REPLACEMENT_TEXT: &str = "FCKFAA";
+
+/// A value on the stats screen that is replaced by [`STATS_REPLACEMENT_TEXT`]. The label stays.
+#[derive(Debug, Default, Clone)]
+pub struct StatsValue {
+    /// The cells of the original value.
+    pub hidden: HashSet<GridPosition>,
+    /// The glyphs of the replacement text, starting at the first cell of the original value.
+    pub replacement: Vec<Glyph>,
+}
+
+/// Everything that can be hidden in one OSD frame.
+#[derive(Debug, Default, Clone)]
 pub struct AutoMasks {
+    /// GPS coordinates in the flight OSD.
     pub gps: HashSet<GridPosition>,
+    /// Altitude in the flight OSD.
     pub altitude: HashSet<GridPosition>,
+    /// Distance to home in the flight OSD.
+    pub home_distance: HashSet<GridPosition>,
+    /// "MAX ALTITUDE" on the stats screen.
+    pub stats_altitude: StatsValue,
+    /// "MAX DISTANCE FROM HOME" on the stats screen.
+    pub stats_home_distance: StatsValue,
+}
+
+impl AutoMasks {
+    pub fn is_empty(&self) -> bool {
+        self.gps.is_empty()
+            && self.altitude.is_empty()
+            && self.home_distance.is_empty()
+            && self.stats_altitude.hidden.is_empty()
+            && self.stats_home_distance.hidden.is_empty()
+    }
+
+    /// Whether the glyph at `position` is hidden with the selected options.
+    pub fn is_hidden(&self, position: &GridPosition, options: &OsdOptions) -> bool {
+        (options.auto_mask_gps && self.gps.contains(position))
+            || (options.auto_mask_altitude && self.altitude.contains(position))
+            || (options.auto_mask_home_distance && self.home_distance.contains(position))
+            || (options.stats_mask_altitude && self.stats_altitude.hidden.contains(position))
+            || (options.stats_mask_home_distance && self.stats_home_distance.hidden.contains(position))
+    }
+
+    /// The glyphs to draw in place of the hidden stats values with the selected options.
+    pub fn replacements<'a>(&'a self, options: &OsdOptions) -> impl Iterator<Item = &'a Glyph> {
+        let altitude = options.stats_mask_altitude.then_some(&self.stats_altitude.replacement);
+        let home_distance = options
+            .stats_mask_home_distance
+            .then_some(&self.stats_home_distance.replacement);
+        altitude.into_iter().chain(home_distance).flatten()
+    }
 }
 
 struct SymbolSet {
@@ -34,6 +84,13 @@ struct SymbolSet {
     altitude_prefix: &'static [u16],
     /// Unit glyph printed *after* the altitude number.
     altitude_unit: &'static [u16],
+    /// Home icon printed before the distance to home. Empty when the firmware has no such element.
+    home_symbol: &'static [u16],
+    /// Unit glyph printed after the distance to home.
+    home_unit: &'static [u16],
+    /// Maximum number of empty cells between the home icon and its number (INAV right-aligns the
+    /// distance, so a short distance is padded with spaces).
+    home_gap: usize,
     /// Inclusive glyph ranges that are part of a number besides ASCII digits, '-' and '.'
     extra_number_glyphs: &'static [(u16, u16)],
     /// Maximum number of empty cells between a coordinate symbol and its number
@@ -43,6 +100,8 @@ struct SymbolSet {
     /// The row position is not fixed (it depends on the enabled stats and the stats page) so the
     /// row is found by its label.
     stats_altitude_label: Option<&'static str>,
+    /// Label of the "maximum distance from home" row on the stats screen.
+    stats_home_distance_label: Option<&'static str>,
 }
 
 const INAV: SymbolSet = SymbolSet {
@@ -51,10 +110,15 @@ const INAV: SymbolSet = SymbolSet {
     altitude_prefix: &[],
     // SYM_ALT_M, SYM_ALT_KM, SYM_ALT_FT, SYM_ALT_KFT
     altitude_unit: &[0x76, 0x77, 0x78, 0x79],
+    // SYM_HOME and SYM_DIST_M, SYM_DIST_KM, SYM_DIST_FT, SYM_DIST_MI, SYM_DIST_NM
+    home_symbol: &[0x10],
+    home_unit: &[0x7A, 0x7E, 0x7F, 0x80, 0x81],
+    home_gap: 3,
     // SYM_ZERO_HALF_TRAILING_DOT / SYM_ZERO_HALF_LEADING_DOT: digits with the decimal point embedded
     extra_number_glyphs: &[(0xA1, 0xAA), (0xB1, 0xBA)],
     coordinate_gap: 0,
     stats_altitude_label: Some(STATS_ALTITUDE_LABEL),
+    stats_home_distance_label: Some("MAX DISTANCE FROM"),
 };
 
 const ARDUPILOT: SymbolSet = SymbolSet {
@@ -62,10 +126,15 @@ const ARDUPILOT: SymbolSet = SymbolSet {
     lon: &[0x04],
     altitude_prefix: &[],
     altitude_unit: &[0x76, 0x77, 0x78, 0x79],
+    // ArduPilot's home element is only an icon with a direction arrow, there is no distance
+    home_symbol: &[],
+    home_unit: &[],
+    home_gap: 0,
     extra_number_glyphs: &[],
     coordinate_gap: 3,
     // ArduPilot's stats screen has icons instead of text labels
     stats_altitude_label: None,
+    stats_home_distance_label: None,
 };
 
 const BETAFLIGHT: SymbolSet = SymbolSet {
@@ -75,9 +144,14 @@ const BETAFLIGHT: SymbolSet = SymbolSet {
     altitude_prefix: &[0x7F],
     // SYM_M, SYM_FT
     altitude_unit: &[0x0C, 0x0F],
+    // SYM_HOMEFLAG and SYM_M, SYM_KM, SYM_FT, SYM_MILES
+    home_symbol: &[0x11],
+    home_unit: &[0x0C, 0x7D, 0x0F, 0x7E],
+    home_gap: 0,
     extra_number_glyphs: &[],
     coordinate_gap: 0,
     stats_altitude_label: Some(STATS_ALTITUDE_LABEL),
+    stats_home_distance_label: Some("MAX DISTANCE"),
 };
 
 /// Printed by both INAV and Betaflight on the stats screen.
@@ -136,18 +210,24 @@ fn pos(x: i32, y: usize) -> GridPosition {
     }
 }
 
+/// Skip up to `max_gap` empty cells to the right of `x` and return the position of the next cell.
+fn skip_padding(grid: &Grid, x: i32, y: usize, max_gap: usize) -> i32 {
+    let mut cursor = x + 1;
+    let mut gap = 0;
+    while grid.get(cursor, y) == 0 && gap < max_gap {
+        cursor += 1;
+        gap += 1;
+    }
+    cursor
+}
+
 /// Hide a coordinate symbol and the number to the right of it.
 fn mask_coordinate(set: &SymbolSet, grid: &Grid, x: i32, y: usize, out: &mut HashSet<GridPosition>) {
     out.insert(pos(x, y));
 
     // Skip the (optional) padding between the symbol and the number, but only
     // commit to it when a number actually follows.
-    let mut cursor = x + 1;
-    let mut gap = 0;
-    while grid.get(cursor, y) == 0 && gap < set.coordinate_gap {
-        cursor += 1;
-        gap += 1;
-    }
+    let mut cursor = skip_padding(grid, x, y, set.coordinate_gap);
     if !is_number_glyph(set, grid.get(cursor, y)) {
         return;
     }
@@ -186,6 +266,26 @@ fn mask_altitude_by_prefix(set: &SymbolSet, grid: &Grid, x: i32, y: usize, out: 
     }
 }
 
+/// `<home icon><number><unit>`.
+fn mask_home_distance(set: &SymbolSet, grid: &Grid, x: i32, y: usize, out: &mut HashSet<GridPosition>) {
+    // The home icon is also part of the "MAX DISTANCE FROM <home>" label on the stats screen, so it
+    // only counts as the distance to home when a number follows it, after at most a few padding cells.
+    let mut cursor = skip_padding(grid, x, y, set.home_gap);
+    if !is_number_glyph(set, grid.get(cursor, y)) {
+        return;
+    }
+    out.insert(pos(x, y));
+    let mut count = 0;
+    while is_number_glyph(set, grid.get(cursor, y)) && count < MAX_ALTITUDE_GLYPHS {
+        out.insert(pos(cursor, y));
+        cursor += 1;
+        count += 1;
+    }
+    if set.home_unit.contains(&grid.get(cursor, y)) {
+        out.insert(pos(cursor, y));
+    }
+}
+
 /// Find the x position of `label` (ASCII text, spaces are empty cells) in row `y`.
 fn find_label(grid: &Grid, y: usize, label: &str) -> Option<i32> {
     (0..GRID_WIDTH as i32).find(|&x0| {
@@ -200,20 +300,40 @@ fn find_label(grid: &Grid, y: usize, label: &str) -> Option<i32> {
     })
 }
 
-/// Hide the whole "MAX ALTITUDE" row (label, separator and value) of the stats screen.
-fn mask_stats_altitude(label: &str, grid: &Grid, out: &mut HashSet<GridPosition>) {
+/// Find the value of the stats row with `label`: the cells after the ':' that follows the label.
+fn find_stats_value(grid: &Grid, label: &str) -> StatsValue {
+    let mut value = StatsValue::default();
     for y in 0..GRID_HEIGHT {
-        if let Some(x0) = find_label(grid, y, label) {
-            for x in x0..GRID_WIDTH as i32 {
-                if grid.get(x, y) != 0 {
-                    out.insert(pos(x, y));
-                }
+        let Some(label_x) = find_label(grid, y, label) else {
+            continue;
+        };
+        let label_end = label_x + label.len() as i32;
+        let start = (label_end..GRID_WIDTH as i32)
+            .find(|&x| grid.get(x, y) == b':' as u16)
+            .map_or(label_end, |separator| separator + 1);
+        let Some(first) = (start..GRID_WIDTH as i32).find(|&x| grid.get(x, y) != 0) else {
+            continue;
+        };
+        for x in first..GRID_WIDTH as i32 {
+            if grid.get(x, y) != 0 {
+                value.hidden.insert(pos(x, y));
             }
         }
+        for (i, byte) in STATS_REPLACEMENT_TEXT.bytes().enumerate() {
+            let x = first + i as i32;
+            if x >= GRID_WIDTH as i32 {
+                break;
+            }
+            value.replacement.push(Glyph {
+                index: byte as u16,
+                grid_position: pos(x, y),
+            });
+        }
     }
+    value
 }
 
-/// Find the GPS coordinate and altitude glyphs in one OSD frame.
+/// Find everything that can be hidden in one OSD frame.
 pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
     let mut masks = AutoMasks::default();
     let Some(set) = symbol_set(firmware) else {
@@ -233,9 +353,15 @@ pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
         } else if set.altitude_unit.contains(&index) {
             mask_altitude_by_unit(set, &grid, x, y, &mut masks.altitude);
         }
+        if set.home_symbol.contains(&index) {
+            mask_home_distance(set, &grid, x, y, &mut masks.home_distance);
+        }
     }
     if let Some(label) = set.stats_altitude_label {
-        mask_stats_altitude(label, &grid, &mut masks.altitude);
+        masks.stats_altitude = find_stats_value(&grid, label);
+    }
+    if let Some(label) = set.stats_home_distance_label {
+        masks.stats_home_distance = find_stats_value(&grid, label);
     }
     masks
 }
@@ -264,8 +390,12 @@ mod tests {
             .collect()
     }
 
+    fn at(x: u32, y: u32) -> GridPosition {
+        GridPosition { x, y }
+    }
+
     fn masked(set: &HashSet<GridPosition>, y: u32, xs: std::ops::Range<u32>) -> bool {
-        xs.into_iter().all(|x| set.contains(&GridPosition { x, y }))
+        xs.into_iter().all(|x| set.contains(&at(x, y)))
     }
 
     #[test]
@@ -299,7 +429,7 @@ mod tests {
         cells.push(Some(0x76));
         let m = detect(&row(1, 8, &cells), &FcFirmware::Inav);
         assert!(masked(&m.altitude, 1, 10..15)); // "12.3" at x=10..13, unit at x=14
-        assert!(!m.altitude.contains(&GridPosition { x: 8, y: 1 }));
+        assert!(!m.altitude.contains(&at(8, 1)));
         assert!(m.gps.is_empty());
     }
 
@@ -320,10 +450,10 @@ mod tests {
         let mut glyphs = row(6, 3, &cells);
         glyphs.extend(row(6, 3 + 14, &s("42"))); // another element, must stay
         let m = detect(&glyphs, &FcFirmware::ArduPilot);
-        assert!(m.gps.contains(&GridPosition { x: 3, y: 6 })); // the symbol
+        assert!(m.gps.contains(&at(3, 6))); // the symbol
         assert!(masked(&m.gps, 6, 6..16)); // "52.1234567" after the 2 padding cells
         assert_eq!(m.gps.len(), 11);
-        assert!(!m.gps.contains(&GridPosition { x: 17, y: 6 }));
+        assert!(!m.gps.contains(&at(17, 6)));
     }
 
     #[test]
@@ -361,7 +491,73 @@ mod tests {
         assert_eq!(m.altitude.len(), 2);
     }
 
-    /// One row of the stats screen: label at `label_x`, ':' at `sep_x`, value glyphs after it.
+    #[test]
+    fn inav_home_distance_icon_number_unit() {
+        // Real layout from an INAV recording: home icon, "123", SYM_DIST_M
+        let mut cells = vec![Some(0x10)];
+        cells.extend(s("123"));
+        cells.push(Some(0x7A));
+        let mut glyphs = row(1, 24, &cells);
+        glyphs.extend(row(1, 31, &s("77"))); // other element after a gap, must stay
+        let m = detect(&glyphs, &FcFirmware::Inav);
+        assert!(masked(&m.home_distance, 1, 24..29));
+        assert_eq!(m.home_distance.len(), 5);
+        assert!(m.gps.is_empty() && m.altitude.is_empty());
+    }
+
+    #[test]
+    fn inav_home_distance_padded_with_spaces() {
+        // INAV right-aligns the distance: "0 m" is stored as icon, 2 blanks, "0", SYM_DIST_M
+        // (taken from a real recording)
+        let m = detect(
+            &row(1, 24, &[Some(0x10), None, None, Some(b'0' as u16), Some(0x7A)]),
+            &FcFirmware::Inav,
+        );
+        assert_eq!(m.home_distance.len(), 3);
+        assert!(m.home_distance.contains(&at(24, 1)));
+        assert!(m.home_distance.contains(&at(27, 1)));
+        assert!(m.home_distance.contains(&at(28, 1)));
+        // one padding cell: " 42 m"
+        let m = detect(
+            &row(
+                1,
+                24,
+                &[Some(0x10), None, Some(b'4' as u16), Some(b'2' as u16), Some(0x7A)],
+            ),
+            &FcFirmware::Inav,
+        );
+        assert_eq!(m.home_distance.len(), 4);
+    }
+
+    #[test]
+    fn inav_home_icon_without_number_is_not_the_home_distance() {
+        // The home icon in the label of the stats screen row must not be treated as the home distance
+        let m = detect(
+            &row(4, 22, &[Some(0x10), None, None, Some(b':' as u16)]),
+            &FcFirmware::Inav,
+        );
+        assert!(m.home_distance.is_empty());
+    }
+
+    #[test]
+    fn betaflight_home_distance() {
+        let mut cells = vec![Some(0x11)];
+        cells.extend(s("1.25"));
+        cells.push(Some(0x7D)); // SYM_KM
+        let m = detect(&row(1, 10, &cells), &FcFirmware::Betaflight);
+        assert!(masked(&m.home_distance, 1, 10..16));
+    }
+
+    #[test]
+    fn ardupilot_has_no_home_distance() {
+        let mut cells = vec![Some(0x10)];
+        cells.extend(s("123"));
+        cells.push(Some(0x7A));
+        let m = detect(&row(1, 24, &cells), &FcFirmware::ArduPilot);
+        assert!(m.home_distance.is_empty());
+    }
+
+    /// One row of the stats screen: label at `label_x`, ':' at `sep_x`, value glyphs two cells after it.
     fn stats_row(y: u32, label: &str, label_x: u32, sep_x: u32, value: &[Option<u16>]) -> Vec<Glyph> {
         let mut glyphs = row(y, label_x, &s(label));
         glyphs.extend(row(y, sep_x, &[Some(b':' as u16)]));
@@ -369,8 +565,12 @@ mod tests {
         glyphs
     }
 
+    fn replacement_text(value: &StatsValue) -> String {
+        value.replacement.iter().map(|g| g.index as u8 as char).collect()
+    }
+
     #[test]
-    fn inav_stats_max_altitude_row_hidden_wherever_it_is() {
+    fn inav_stats_max_altitude_value_replaced_wherever_the_row_is() {
         // Layout of a real INAV stats screen: value is "69" followed by the SYM_M glyph (0x82)
         for altitude_row in [6, 9] {
             let mut glyphs = stats_row(5, "MAX/AVG SPEED", 6, 32, &s("90/58"));
@@ -389,40 +589,88 @@ mod tests {
                 &s("13.2/3.30"),
             ));
             let m = detect(&glyphs, &FcFirmware::Inav);
-            // label: 12 characters minus the space, ':' and 3 value glyphs
-            assert_eq!(m.altitude.len(), 11 + 1 + 3, "row {altitude_row}: {:?}", m.altitude);
-            assert!(masked(&m.altitude, altitude_row, 34..37));
-            assert!(m.altitude.contains(&GridPosition { x: 6, y: altitude_row }));
-            assert!(
-                m.altitude.iter().all(|p| p.y == altitude_row),
-                "other rows must stay visible"
-            );
+            let value = &m.stats_altitude;
+            // only the three value cells are hidden, the label and the ':' stay
+            assert_eq!(value.hidden.len(), 3, "row {altitude_row}: {:?}", value.hidden);
+            assert!(masked(&value.hidden, altitude_row, 34..37));
+            assert_eq!(replacement_text(value), "FCKFAA");
+            assert_eq!(value.replacement[0].grid_position, at(34, altitude_row));
+            assert_eq!(value.replacement[5].grid_position, at(39, altitude_row));
+            assert!(m.altitude.is_empty(), "not part of the live altitude");
+            assert!(m.stats_home_distance.hidden.is_empty());
         }
     }
 
     #[test]
-    fn betaflight_stats_max_altitude_row_hidden() {
-        let mut glyphs = stats_row(3, "MAX ALTITUDE", 8, 26, &s("69.0"));
-        glyphs.extend(row(3, 31, &[Some(0x0C)]));
-        glyphs.extend(stats_row(4, "MAX SPEED", 8, 26, &s("90")));
-        let m = detect(&glyphs, &FcFirmware::Betaflight);
-        assert!(m.altitude.iter().all(|p| p.y == 3));
-        assert!(m.altitude.contains(&GridPosition { x: 31, y: 3 }));
-        assert!(m.altitude.contains(&GridPosition { x: 8, y: 3 }));
+    fn inav_stats_max_distance_from_home_value_replaced() {
+        // label, blank, home icon (part of the label), ':' and the value "477" + SYM_M
+        let mut glyphs = row(4, 6, &s("MAX DISTANCE FROM"));
+        glyphs.extend(row(4, 24, &[Some(0x10)]));
+        glyphs.extend(row(4, 32, &[Some(b':' as u16)]));
+        glyphs.extend(row(
+            4,
+            34,
+            &[Some(b'4' as u16), Some(b'7' as u16), Some(b'7' as u16), Some(0x82)],
+        ));
+        glyphs.extend(stats_row(3, "FLIGHT DISTANCE", 6, 32, &s("3.39")));
+        let m = detect(&glyphs, &FcFirmware::Inav);
+        assert!(masked(&m.stats_home_distance.hidden, 4, 34..38));
+        assert_eq!(m.stats_home_distance.hidden.len(), 4);
+        assert_eq!(replacement_text(&m.stats_home_distance), "FCKFAA");
+        assert!(
+            m.home_distance.is_empty(),
+            "the icon in the label is not the live home distance"
+        );
+        assert!(m.stats_altitude.hidden.is_empty());
     }
 
     #[test]
-    fn stats_row_not_hidden_for_ardupilot_or_partial_label() {
-        let glyphs = stats_row(6, "MAX ALTITUDE", 6, 32, &s("69"));
-        assert!(detect(&glyphs, &FcFirmware::ArduPilot).altitude.is_empty());
+    fn betaflight_stats_rows_replaced() {
+        let mut glyphs = stats_row(3, "MAX ALTITUDE", 8, 26, &s("69.0"));
+        glyphs.extend(row(3, 32, &[Some(0x0C)])); // SYM_M right after "69.0" (x=28..31)
+        glyphs.extend(stats_row(4, "MAX DISTANCE", 8, 26, &s("477")));
+        glyphs.extend(stats_row(5, "TOTAL DISTANCE", 8, 26, &s("3.39")));
+        let m = detect(&glyphs, &FcFirmware::Betaflight);
+        assert!(masked(&m.stats_altitude.hidden, 3, 28..33));
+        assert_eq!(m.stats_altitude.hidden.len(), 5);
+        assert!(masked(&m.stats_home_distance.hidden, 4, 28..31));
+        assert_eq!(m.stats_home_distance.hidden.len(), 3);
+    }
+
+    #[test]
+    fn stats_rows_not_touched_for_ardupilot_or_partial_label() {
+        let mut glyphs = stats_row(6, "MAX ALTITUDE", 6, 32, &s("69"));
+        glyphs.extend(stats_row(7, "MAX DISTANCE FROM", 6, 32, &s("477")));
+        assert!(detect(&glyphs, &FcFirmware::ArduPilot).is_empty());
         // "MAX ALTITUDE" must match completely, e.g. not "MAX ALT" or another label
         let glyphs = stats_row(6, "MAX ALT", 6, 32, &s("69"));
-        assert!(detect(&glyphs, &FcFirmware::Inav).altitude.is_empty());
+        assert!(detect(&glyphs, &FcFirmware::Inav).is_empty());
+    }
+
+    #[test]
+    fn options_decide_what_is_hidden_and_replaced() {
+        let mut glyphs = stats_row(6, "MAX ALTITUDE", 6, 32, &s("69"));
+        let mut cells = vec![Some(0x03)];
+        cells.extend(s("52.1"));
+        glyphs.extend(row(2, 5, &cells));
+        let m = detect(&glyphs, &FcFirmware::Inav);
+
+        let mut options = OsdOptions::default();
+        assert!(m.is_hidden(&at(5, 2), &options));
+        assert!(m.is_hidden(&at(34, 6), &options));
+        assert!(!m.is_hidden(&at(6, 6), &options), "the label is never hidden");
+        assert_eq!(m.replacements(&options).count(), 6);
+
+        options.auto_mask_gps = false;
+        options.stats_mask_altitude = false;
+        assert!(!m.is_hidden(&at(5, 2), &options));
+        assert!(!m.is_hidden(&at(34, 6), &options));
+        assert_eq!(m.replacements(&options).count(), 0);
     }
 
     #[test]
     fn unsupported_firmware_masks_nothing() {
         let m = detect(&row(0, 0, &[Some(0x03), Some(b'5' as u16)]), &FcFirmware::Kiss);
-        assert_eq!(m, AutoMasks::default());
+        assert!(m.is_empty());
     }
 }
