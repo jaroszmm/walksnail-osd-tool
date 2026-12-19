@@ -1,4 +1,4 @@
-use std::fmt::Debug;
+use std::{collections::HashSet, fmt::Debug};
 
 use super::{
     error::OsdFileError,
@@ -7,13 +7,17 @@ use super::{
 
 const TIMESTAMP_BYTES: usize = 4;
 const BYTES_PER_GLYPH: usize = 2;
-const GRID_WIDTH: usize = 53;
-const _GRID_HEIGHT: usize = 20;
+pub(super) const GRID_WIDTH: usize = 53;
+pub(super) const GRID_HEIGHT: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub time_millis: u32,
     pub glyphs: Vec<Glyph>,
+    /// Grid positions of GPS coordinates found in this frame (filled in when the OSD file is opened).
+    pub auto_masked_gps: HashSet<GridPosition>,
+    /// Grid positions of the altitude found in this frame (filled in when the OSD file is opened).
+    pub auto_masked_altitude: HashSet<GridPosition>,
 }
 
 impl TryFrom<&[u8]> for Frame {
@@ -43,6 +47,11 @@ impl TryFrom<&[u8]> for Frame {
                 }
             })
             .collect();
-        Ok(Self { time_millis, glyphs })
+        Ok(Self {
+            time_millis,
+            glyphs,
+            auto_masked_gps: HashSet::new(),
+            auto_masked_altitude: HashSet::new(),
+        })
     }
 }

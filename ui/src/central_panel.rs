@@ -131,6 +131,25 @@ impl WalksnailOsdTool {
                                 .add(Checkbox::without_text(&mut self.osd_options.adjust_playback_speed))
                                 .changed()
                         });
+                        ui.end_row();
+
+                        ui.label("Auto-hide GPS")
+                            .on_hover_text(tooltip_text("Automatically detect the GPS latitude and longitude in the OSD and do not render them. Supported for INAV, ArduPilot and Betaflight OSD files."));
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .add(Checkbox::without_text(&mut self.osd_options.auto_mask_gps))
+                                .changed()
+                        });
+                        ui.end_row();
+
+                        ui.label("Auto-hide altitude")
+                            .on_hover_text(tooltip_text("Automatically detect the altitude in the OSD and do not render it. Supported for INAV, ArduPilot and Betaflight OSD files."));
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .add(Checkbox::without_text(&mut self.osd_options.auto_mask_altitude))
+                                .changed()
+                        });
+                        ui.end_row();
                     });
             });
 

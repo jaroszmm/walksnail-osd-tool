@@ -24,6 +24,11 @@ pub fn overlay_osd(image: &mut RgbaImage, osd_frame: &osd::Frame, font: &font::F
         if character.index == 0 || osd_options.get_mask(&character.grid_position) {
             continue;
         }
+        if (osd_options.auto_mask_gps && osd_frame.auto_masked_gps.contains(&character.grid_position))
+            || (osd_options.auto_mask_altitude && osd_frame.auto_masked_altitude.contains(&character.grid_position))
+        {
+            continue;
+        }
         if let Some(character_image) = font.get_character(character.index as usize, &osd_character_size) {
             let grid_position = &character.grid_position;
             let (char_width, char_height) = character_image.dimensions();

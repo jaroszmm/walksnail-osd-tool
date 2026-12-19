@@ -15,6 +15,18 @@ pub struct OsdOptions {
     #[serde(skip)]
     pub osd_playback_speed_factor: f32,
     pub masked_grid_positions: HashSet<Coordinates<u32>>,
+    /// Automatically hide the GPS coordinates (latitude and longitude) in the OSD.
+    #[derivative(Default(value = "true"))]
+    #[serde(default = "default_true")]
+    pub auto_mask_gps: bool,
+    /// Automatically hide the altitude in the OSD.
+    #[derivative(Default(value = "true"))]
+    #[serde(default = "default_true")]
+    pub auto_mask_altitude: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl OsdOptions {

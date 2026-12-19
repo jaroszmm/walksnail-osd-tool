@@ -1,3 +1,4 @@
+mod auto_mask;
 mod error;
 mod fc_firmware;
 mod frame;

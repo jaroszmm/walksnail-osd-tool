@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use derivative::Derivative;
 
-use super::{error::OsdFileError, fc_firmware::FcFirmware};
+use super::{auto_mask, error::OsdFileError, fc_firmware::FcFirmware};
 use crate::osd::frame::Frame;
 
 const HEADER_BYTES: usize = 40;
@@ -27,10 +27,17 @@ impl OsdFile {
         let header_bytes = bytes.drain(0..HEADER_BYTES).collect::<Vec<u8>>();
         let fc_firmware = FcFirmware::try_from(&header_bytes[..FC_TYPE_BYTES])?;
 
-        let frames = bytes
+        let mut frames = bytes
             .chunks(FRAME_BYTES)
             .map(|frame_bytes| frame_bytes.try_into().unwrap())
             .collect::<Vec<Frame>>();
+
+        // Find the GPS coordinates and altitude in every frame so they can be hidden automatically
+        for frame in &mut frames {
+            let masks = auto_mask::detect(&frame.glyphs, &fc_firmware);
+            frame.auto_masked_gps = masks.gps;
+            frame.auto_masked_altitude = masks.altitude;
+        }
 
         let frame_interval = (frames.last().unwrap().time_millis - frames.first().unwrap().time_millis) as f32
             / (frames.len() - 1) as f32;
@@ -45,5 +52,59 @@ impl OsdFile {
             duration,
             frames,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::Coordinates;
+
+    /// Write a minimal INAV .osd file with two frames that contain a latitude and an altitude.
+    fn synthetic_inav_file() -> PathBuf {
+        let mut bytes = vec![0u8; HEADER_BYTES];
+        bytes[..4].copy_from_slice(b"INAV");
+        for frame_idx in 0..2u32 {
+            let mut frame = vec![0u8; FRAME_BYTES];
+            frame[..4].copy_from_slice(&(frame_idx * 16).to_le_bytes());
+            let mut put = |x: usize, y: usize, index: u16| {
+                let offset = 4 + (y * 53 + x) * 2;
+                frame[offset..offset + 2].copy_from_slice(&index.to_le_bytes());
+            };
+            // latitude on row 3: LAT symbol + "52.123"
+            for (i, g) in [0x03u16, 0x35, 0xA3, 0xB2, 0x32, 0x33].iter().enumerate() {
+                put(4 + i, 3, *g);
+            }
+            // altitude on row 10: "85" + ALT_M
+            for (i, g) in [0x38u16, 0x35, 0x76].iter().enumerate() {
+                put(20 + i, 10, *g);
+            }
+            // something that must stay visible (battery voltage "16.8")
+            for (i, g) in [0x31u16, 0x36, 0x2E, 0x38].iter().enumerate() {
+                put(30 + i, 15, *g);
+            }
+            bytes.extend(frame);
+        }
+        let path = std::env::temp_dir().join(format!("wsosd-test-{}.osd", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn open_detects_gps_and_altitude() {
+        let path = synthetic_inav_file();
+        let osd = OsdFile::open(path.clone()).unwrap();
+        fs::remove_file(path).ok();
+
+        assert_eq!(osd.frame_count, 2);
+        for frame in &osd.frames {
+            assert_eq!(frame.auto_masked_gps.len(), 6);
+            assert_eq!(frame.auto_masked_altitude.len(), 3);
+            assert!(frame.auto_masked_gps.contains(&Coordinates { x: 4, y: 3 }));
+            assert!(frame.auto_masked_altitude.contains(&Coordinates { x: 22, y: 10 }));
+            // battery voltage is untouched
+            assert!(!frame.auto_masked_gps.contains(&Coordinates { x: 30, y: 15 }));
+            assert!(!frame.auto_masked_altitude.contains(&Coordinates { x: 30, y: 15 }));
+        }
     }
 }
