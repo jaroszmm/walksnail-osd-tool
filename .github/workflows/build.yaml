@@ -24,22 +24,6 @@ jobs:
               ffmpeg_filename: ffmpeg-6.0-essentials_build.7z,
               ffprobe_filename: "",
             },
-            {
-              name: macos-intel,
-              fancy_name: macos-intel,
-              runner: macos-latest,
-              target: x86_64-apple-darwin,
-              ffmpeg_filename: ffmpeg6intel.zip,
-              ffprobe_filename: ffprobe6intel.zip,
-            },
-            {
-              name: macos-arm,
-              fancy_name: macos-apple-silicon,
-              runner: macos-latest,
-              target: aarch64-apple-darwin,
-              ffmpeg_filename: ffmpeg6arm.zip,
-              ffprobe_filename: ffprobe6arm.zip,
-            },
           ]
     runs-on: ${{ matrix.targets.runner }}
     steps:
