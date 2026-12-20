@@ -1,4 +1,4 @@
-use backend::ffmpeg::{start_video_render, ToFfmpegMessage};
+use backend::ffmpeg::{start_video_render, RenderPlan, ToFfmpegMessage};
 use egui::{vec2, Align, Button, Color32, Layout, ProgressBar, RichText, Ui};
 
 use super::{util::format_minutes_seconds, WalksnailOsdTool};
@@ -19,16 +19,22 @@ impl WalksnailOsdTool {
     fn start_stop_render_button(&mut self, ui: &mut Ui) {
         let button_size = vec2(110.0, 40.0);
         if self.render_status.is_not_in_progress() {
+            // Ranges that are not valid (for example overlapping) can not be rendered
+            let range_error = self
+                .video_info
+                .as_ref()
+                .and_then(|video_info| self.render_ranges.validate(video_info.duration.as_secs_f32()).err());
             if ui
                 .add_enabled(
-                    self.all_files_loaded(),
+                    self.all_files_loaded() && range_error.is_none(),
                     Button::new("Start render").min_size(button_size),
                 )
-                .on_disabled_hover_text("First load video, OSD, SRT and font files")
+                .on_disabled_hover_text(
+                    range_error.unwrap_or_else(|| "First load video, OSD, SRT and font files".into()),
+                )
                 .clicked()
             {
                 tracing::info!("Start render button clicked");
-                self.render_status.start_render();
                 if let (Some(video_path), Some(osd_file), Some(font_file), Some(video_info), Some(srt_file)) = (
                     &self.video_file,
                     &self.osd_file,
@@ -45,10 +51,22 @@ impl WalksnailOsdTool {
                     };
                     // When matching the source video this picks an encoder with the codec of the input video
                     let render_settings = self.render_settings.for_video(video_info, &self.encoders);
+
+                    // Which parts of the video are rendered, with or without OSD, and into which files
+                    let video_duration_secs = video_info.duration.as_secs_f32();
+                    let plan = RenderPlan::new(
+                        &get_output_video_path(video_path),
+                        video_duration_secs,
+                        &self.render_ranges.osd_ranges(),
+                        self.render_ranges.mode,
+                    );
+                    self.render_status
+                        .start_render(plan.total_frames(video_duration_secs, video_info.frame_rate));
+
                     match start_video_render(
                         &self.dependencies.ffmpeg_path,
                         video_path,
-                        &get_output_video_path(video_path),
+                        plan,
                         osd_file.frames.clone(),
                         srt_file.frames.clone(),
                         font_file.clone(),

@@ -30,6 +30,10 @@ impl WalksnailOsdTool {
 
                 separator_with_space(ui, 10.0);
 
+                self.render_ranges_options(ui);
+
+                separator_with_space(ui, 10.0);
+
                 self.rendering_options(ui);
             });
         });
@@ -287,6 +291,21 @@ impl WalksnailOsdTool {
                         );
                         if preview_frame_slider.changed() {
                             self.update_osd_preview(ctx);
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Save frame as image")
+                            .on_hover_text(tooltip_text(
+                                "Save the previewed frame with the OSD (and SRT data) as a PNG image with a transparent background, for example the stats screen to use in a post or in a video editor.",
+                            ))
+                            .clicked()
+                        {
+                            self.save_preview_image();
+                        }
+                        if let Some(message) = &self.osd_preview.status_message {
+                            ui.label(message);
                         }
                     });
                 }

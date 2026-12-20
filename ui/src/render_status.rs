@@ -1,10 +1,12 @@
 use std::time::Duration;
 
-use backend::ffmpeg::{FromFfmpegMessage, VideoInfo};
+use backend::ffmpeg::FromFfmpegMessage;
 
 #[derive(Default)]
 pub struct RenderStatus {
     pub status: Status,
+    /// Number of video frames that will be rendered, used to calculate the progress.
+    total_frames: u32,
 }
 
 #[derive(PartialEq, Default)]
@@ -28,7 +30,8 @@ pub enum Status {
 }
 
 impl RenderStatus {
-    pub fn start_render(&mut self) {
+    pub fn start_render(&mut self, total_frames: u32) {
+        self.total_frames = total_frames;
         self.status = Status::InProgress {
             time_remaining: None,
             fps: 0.0,
@@ -58,7 +61,7 @@ impl RenderStatus {
         }
     }
 
-    pub fn update_from_ffmpeg_message(&mut self, message: FromFfmpegMessage, video_info: &VideoInfo) {
+    pub fn update_from_ffmpeg_message(&mut self, message: FromFfmpegMessage) {
         match (&self.status, &message) {
             (
                 Status::InProgress { progress_pct, .. },
@@ -72,7 +75,7 @@ impl RenderStatus {
 
             (Status::InProgress { .. }, FromFfmpegMessage::Progress(p)) => {
                 let frame = p.frame as f32;
-                let total_frames = video_info.total_frames as f32;
+                let total_frames = self.total_frames.max(1) as f32;
                 let progress_pct = frame / total_frames;
                 let frames_remaining = total_frames - frame;
                 let time_remaining_secs = frames_remaining / p.fps;

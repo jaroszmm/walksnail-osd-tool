@@ -20,6 +20,7 @@ use poll_promise::Promise;
 
 use crate::{
     osd_preview::create_osd_preview,
+    render_ranges::RenderRanges,
     render_status::RenderStatus,
     util::{set_custom_fonts, set_style},
 };
@@ -36,6 +37,7 @@ pub struct WalksnailOsdTool {
     pub to_ffmpeg_sender: Option<Sender<ToFfmpegMessage>>,
     pub from_ffmpeg_receiver: Option<Receiver<FromFfmpegMessage>>,
     pub render_status: RenderStatus,
+    pub render_ranges: RenderRanges,
     pub encoders: Vec<Encoder>,
     pub dependencies: Dependencies,
     pub render_settings: RenderSettings,
@@ -116,6 +118,8 @@ pub struct OsdPreview {
     #[derivative(Default(value = "1"))]
     pub preview_frame: u32,
     pub mask_edit_mode_enabled: bool,
+    /// Result of the last "Save frame as image"
+    pub status_message: Option<String>,
 }
 
 pub struct UiDimensions {
@@ -215,25 +219,34 @@ impl WalksnailOsdTool {
         }
     }
 
-    pub fn update_osd_preview(&mut self, ctx: &egui::Context) {
+    /// The previewed frame with the OSD and SRT data on a transparent background.
+    pub fn osd_preview_image(&self) -> Option<image::RgbaImage> {
         if let (Some(video_info), Some(osd_file), Some(font_file), Some(srt_file)) =
             (&self.video_info, &self.osd_file, &self.font_file, &self.srt_file)
         {
+            Some(create_osd_preview(
+                video_info.width,
+                video_info.height,
+                osd_file
+                    .frames
+                    .get(self.osd_preview.preview_frame as usize - 1)
+                    .unwrap(),
+                srt_file.frames.last().unwrap(),
+                font_file,
+                self.srt_font.as_ref().unwrap(),
+                &self.osd_options,
+                &self.srt_options,
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub fn update_osd_preview(&mut self, ctx: &egui::Context) {
+        if let Some(preview) = self.osd_preview_image() {
             let image = egui::ColorImage::from_rgba_unmultiplied(
-                [video_info.width as usize, video_info.height as usize],
-                &create_osd_preview(
-                    video_info.width,
-                    video_info.height,
-                    osd_file
-                        .frames
-                        .get(self.osd_preview.preview_frame as usize - 1)
-                        .unwrap(),
-                    srt_file.frames.last().unwrap(),
-                    font_file,
-                    self.srt_font.as_ref().unwrap(),
-                    &self.osd_options,
-                    &self.srt_options,
-                ),
+                [preview.width() as usize, preview.height() as usize],
+                preview.as_raw(),
             );
             let handle = ctx.load_texture("OSD preview", image, egui::TextureOptions::default());
             self.osd_preview.texture_handle = Some(handle);
@@ -242,17 +255,38 @@ impl WalksnailOsdTool {
         }
     }
 
+    /// Save the previewed frame as a PNG image with a transparent background.
+    pub fn save_preview_image(&mut self) {
+        let (Some(image), Some(video_path)) = (self.osd_preview_image(), &self.video_file) else {
+            return;
+        };
+        let video_name = video_path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "video".into());
+        let mut dialog = rfd::FileDialog::new()
+            .set_file_name(format!("{video_name}_osd_frame_{}.png", self.osd_preview.preview_frame))
+            .add_filter("PNG image", &["png"]);
+        if let Some(directory) = video_path.parent() {
+            dialog = dialog.set_directory(directory);
+        }
+        if let Some(path) = dialog.save_file() {
+            self.osd_preview.status_message = Some(match image.save_with_format(&path, image::ImageFormat::Png) {
+                Ok(()) => format!("Saved {}", path.display()),
+                Err(e) => format!("Failed to save the image: {e}"),
+            });
+        }
+    }
+
     pub fn receive_ffmpeg_message(&mut self) {
-        if let (Some(tx), Some(rx), Some(video_info)) =
-            (&self.to_ffmpeg_sender, &self.from_ffmpeg_receiver, &self.video_info)
-        {
+        if let (Some(tx), Some(rx)) = (&self.to_ffmpeg_sender, &self.from_ffmpeg_receiver) {
             while let Ok(message) = rx.try_recv() {
                 if matches!(message, FromFfmpegMessage::EncoderFatalError(_))
                     || matches!(message, FromFfmpegMessage::EncoderFinished)
                 {
                     tx.send(ToFfmpegMessage::AbortRender).ok();
                 }
-                self.render_status.update_from_ffmpeg_message(message, video_info)
+                self.render_status.update_from_ffmpeg_message(message)
             }
         }
     }
