@@ -14,13 +14,16 @@ pub fn create_osd_preview(
     srt_frame: &srt::SrtFrame,
     font: &font::FontFile,
     srt_font: &rusttype::Font,
-    osd_options: &OsdOptions,
-    srt_options: &SrtOptions,
+    osd_options: Option<&OsdOptions>,
+    srt_options: Option<&SrtOptions>,
 ) -> RgbaImage {
     let mut image = RgbaImage::new(width, height);
 
-    overlay_osd(&mut image, osd_frame, font, osd_options);
-    if let Some(srt_data) = &srt_frame.data {
+    // `None` for the OSD or the SRT data is for a frame that is rendered without it
+    if let Some(osd_options) = osd_options {
+        overlay_osd(&mut image, osd_frame, font, osd_options);
+    }
+    if let (Some(srt_options), Some(srt_data)) = (srt_options, &srt_frame.data) {
         overlay_srt_data(&mut image, srt_data, srt_font, srt_options);
     }
 

@@ -189,6 +189,12 @@ fn run_render_plan(
                 }
             };
 
+            // What is hidden can be different for every range
+            let window_osd_options = match window.hide {
+                Some(hide) => context.osd_options.with_hide_options(hide),
+                None => context.osd_options.clone(),
+            };
+
             // Iterator over decoded video and OSD frames
             let frame_overlay_iter = FrameOverlayIter::new(
                 decoder_iter,
@@ -197,7 +203,7 @@ fn run_render_plan(
                 context.srt_frames.clone(),
                 context.font_file.clone(),
                 context.srt_font.clone(),
-                &context.osd_options,
+                &window_osd_options,
                 &context.srt_options,
                 from_ffmpeg_tx.clone(),
                 to_ffmpeg_rx.clone(),

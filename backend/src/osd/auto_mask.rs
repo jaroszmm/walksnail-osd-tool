@@ -656,6 +656,10 @@ mod tests {
         let m = detect(&glyphs, &FcFirmware::Inav);
 
         let mut options = OsdOptions::default();
+        assert!(!m.is_hidden(&at(5, 2), &options), "nothing is hidden by default");
+        assert_eq!(m.replacements(&options).count(), 0);
+
+        options.set_faa_mode(true);
         assert!(m.is_hidden(&at(5, 2), &options));
         assert!(m.is_hidden(&at(34, 6), &options));
         assert!(!m.is_hidden(&at(6, 6), &options), "the label is never hidden");

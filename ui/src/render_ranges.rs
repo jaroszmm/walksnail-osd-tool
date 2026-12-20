@@ -1,4 +1,7 @@
-use backend::ffmpeg::{format_time, parse_time, validate_ranges, OsdRange, RangeRenderMode, RenderPlan};
+use backend::{
+    ffmpeg::{format_time, parse_time, validate_ranges, OsdRange, RangeRenderMode, RenderPlan},
+    osd::{HideOptions, OsdOptions},
+};
 use egui::{CollapsingHeader, Color32, DragValue, RichText, TextEdit, Ui};
 
 use crate::{
@@ -13,12 +16,51 @@ pub struct RenderRanges {
     pub mode: RangeRenderMode,
     /// Enter the start and stop as video frame numbers instead of time.
     pub in_frames: bool,
+    /// Show the preview with the OSD options of the whole video instead of what is rendered in the ranges.
+    pub preview_ignores_ranges: bool,
+}
+
+/// What is hidden in a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HideChoice {
+    /// The hide options of the OSD options.
+    #[default]
+    SameAsOsdOptions,
+    Nothing,
+    /// FAA mode, everything is hidden.
+    Faa,
+    Custom,
+}
+
+impl HideChoice {
+    const ALL: [Self; 4] = [Self::SameAsOsdOptions, Self::Nothing, Self::Faa, Self::Custom];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SameAsOsdOptions => "Same as OSD options",
+            Self::Nothing => "Nothing hidden",
+            Self::Faa => "FAA mode (everything hidden)",
+            Self::Custom => "Custom",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::SameAsOsdOptions => "Hide what is ticked in the OSD options.",
+            Self::Nothing => "Show everything in this range.",
+            Self::Faa => "Hide the GPS, altitude and home distance during the flight and replace the max altitude and max distance from home on the stats screen.",
+            Self::Custom => "Choose what to hide in this range.",
+        }
+    }
 }
 
 pub struct RangeInput {
     pub start_secs: f32,
     pub end_secs: f32,
     pub include_srt: bool,
+    pub hide_choice: HideChoice,
+    /// What is hidden when `hide_choice` is `Custom`
+    pub custom_hide: HideOptions,
     start_text: String,
     end_text: String,
 }
@@ -29,8 +71,20 @@ impl RangeInput {
             start_secs,
             end_secs,
             include_srt: true,
+            hide_choice: HideChoice::default(),
+            custom_hide: HideOptions::NOTHING,
             start_text: String::new(),
             end_text: String::new(),
+        }
+    }
+
+    /// What is hidden in this range. `None` is what is selected in the OSD options.
+    pub fn hide_options(&self) -> Option<HideOptions> {
+        match self.hide_choice {
+            HideChoice::SameAsOsdOptions => None,
+            HideChoice::Nothing => Some(HideOptions::NOTHING),
+            HideChoice::Faa => Some(HideOptions::ALL),
+            HideChoice::Custom => Some(self.custom_hide),
         }
     }
 }
@@ -43,6 +97,7 @@ impl RenderRanges {
                 start_secs: range.start_secs,
                 end_secs: range.end_secs,
                 include_srt: range.include_srt,
+                hide: range.hide_options(),
             })
             .collect()
     }
@@ -50,6 +105,21 @@ impl RenderRanges {
     pub fn validate(&self, video_duration_secs: f32) -> Result<(), String> {
         validate_ranges(&self.osd_ranges(), video_duration_secs)
     }
+
+    /// Index and range that contain the time in the video.
+    fn range_at(&self, video_time_secs: f32) -> Option<(usize, &RangeInput)> {
+        self.ranges
+            .iter()
+            .enumerate()
+            .find(|(_, range)| range.start_secs <= video_time_secs && video_time_secs < range.end_secs)
+    }
+}
+
+/// What the preview shows: the frame as it is rendered.
+pub struct PreviewSettings {
+    pub osd_options: OsdOptions,
+    pub draw_osd: bool,
+    pub draw_srt: bool,
 }
 
 impl WalksnailOsdTool {
@@ -63,21 +133,91 @@ impl WalksnailOsdTool {
         }
     }
 
-    pub fn render_ranges_options(&mut self, ui: &mut Ui) {
+    /// Time in the video of the frame that is selected in the preview.
+    pub fn preview_video_time(&self) -> Option<f32> {
+        let osd_file = self.osd_file.as_ref()?;
+        let frame = osd_file
+            .frames
+            .get((self.osd_preview.preview_frame as usize).checked_sub(1)?)?;
+        Some(frame.time_millis as f32 / 1000.0 * self.osd_speed_factor())
+    }
+
+    /// Whether the preview shows what is rendered in the ranges instead of the options of the whole video.
+    /// Not when the mask is edited because then all the OSD has to be visible.
+    fn preview_follows_ranges(&self) -> bool {
+        !self.render_ranges.ranges.is_empty()
+            && !self.render_ranges.preview_ignores_ranges
+            && !self.osd_preview.mask_edit_mode_enabled
+    }
+
+    /// The OSD options and what is drawn for the frame in the preview.
+    pub fn preview_settings(&self) -> PreviewSettings {
+        let whole_video = PreviewSettings {
+            osd_options: self.osd_options.clone(),
+            draw_osd: true,
+            draw_srt: true,
+        };
+        if !self.preview_follows_ranges() {
+            return whole_video;
+        }
+        let Some(video_time) = self.preview_video_time() else {
+            return whole_video;
+        };
+        match self.render_ranges.range_at(video_time) {
+            Some((_, range)) => PreviewSettings {
+                osd_options: match range.hide_options() {
+                    Some(hide) => self.osd_options.with_hide_options(hide),
+                    None => self.osd_options.clone(),
+                },
+                draw_osd: true,
+                draw_srt: range.include_srt,
+            },
+            // Rendered without OSD, or not rendered at all
+            None => PreviewSettings {
+                draw_osd: false,
+                draw_srt: false,
+                ..whole_video
+            },
+        }
+    }
+
+    /// Short text under the preview about which range it shows.
+    pub fn preview_note(&self) -> Option<String> {
+        if !self.preview_follows_ranges() {
+            return None;
+        }
+        let video_time = self.preview_video_time()?;
+        Some(match self.render_ranges.range_at(video_time) {
+            Some((i, range)) => {
+                let hidden = match range.hide_choice {
+                    HideChoice::SameAsOsdOptions => "hidden as in the OSD options",
+                    HideChoice::Nothing => "nothing hidden",
+                    HideChoice::Faa => "FAA mode",
+                    HideChoice::Custom => "custom hiding",
+                };
+                format!("This frame is in range {}: {hidden}.", i + 1)
+            }
+            None if self.render_ranges.mode == RangeRenderMode::WholeVideo => {
+                "This frame is outside the ranges: it is rendered without OSD.".into()
+            }
+            None => "This frame is outside the ranges: it is not rendered.".into(),
+        })
+    }
+
+    pub fn render_ranges_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let mut changed = false;
         CollapsingHeader::new(RichText::new("Render Ranges").heading())
             .default_open(false)
             .show_unindented(ui, |ui| {
-                let (Some(video_info), Some(osd_file)) = (&self.video_info, &self.osd_file) else {
+                let (Some(video_info), Some(_)) = (&self.video_info, &self.osd_file) else {
                     ui.label("Load the video and OSD file to select ranges.");
                     return;
                 };
                 let duration = video_info.duration.as_secs_f32();
                 let fps = video_info.frame_rate;
                 let with_hours = duration >= 3600.0;
-                let preview_time = osd_file
-                    .frames
-                    .get((self.osd_preview.preview_frame as usize).saturating_sub(1))
-                    .map(|frame| frame.time_millis as f32 / 1000.0 * self.osd_speed_factor());
+                let preview_time = self.preview_video_time();
+                let global_hide = self.osd_options.hide_options();
                 let output_path = self.video_file.as_ref().map(|path| get_output_video_path(path));
 
                 let render_ranges = &mut self.render_ranges;
@@ -95,7 +235,7 @@ impl WalksnailOsdTool {
                         ui.horizontal(|ui| {
                             ui.label(format!("{}.", i + 1));
                             ui.label("Start");
-                            range_field(
+                            changed |= range_field(
                                 ui,
                                 &mut range.start_secs,
                                 &mut range.start_text,
@@ -109,28 +249,78 @@ impl WalksnailOsdTool {
                                 .clicked()
                             {
                                 range.start_secs = preview_time.unwrap_or(range.start_secs);
+                                changed = true;
                             }
 
                             ui.add_space(12.0);
                             ui.label("Stop");
-                            range_field(ui, &mut range.end_secs, &mut range.end_text, in_frames, fps, with_hours);
+                            changed |=
+                                range_field(ui, &mut range.end_secs, &mut range.end_text, in_frames, fps, with_hours);
                             if ui
                                 .add_enabled(preview_time.is_some(), egui::Button::new("From preview"))
                                 .on_hover_text(tooltip_text("Use the time of the frame selected in the preview."))
                                 .clicked()
                             {
                                 range.end_secs = preview_time.unwrap_or(range.end_secs);
+                                changed = true;
                             }
 
                             ui.add_space(12.0);
-                            ui.checkbox(&mut range.include_srt, "SRT data")
+                            changed |= ui
+                                .checkbox(&mut range.include_srt, "SRT data")
                                 .on_hover_text(tooltip_text(
                                     "Also draw the SRT data in this range (when it is enabled under SRT Options).",
-                                ));
+                                ))
+                                .changed();
                             if ui.button("Remove").clicked() {
                                 remove = Some(i);
+                                changed = true;
                             }
                         });
+
+                        // What is hidden in this range
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(22.0);
+                            ui.label("Hide");
+                            let previous_choice = range.hide_choice;
+                            egui::ComboBox::from_id_source("hide_choice")
+                                .selected_text(range.hide_choice.label())
+                                .show_ui(ui, |ui| {
+                                    for choice in HideChoice::ALL {
+                                        ui.selectable_value(&mut range.hide_choice, choice, choice.label())
+                                            .on_hover_text(tooltip_text(choice.tooltip()));
+                                    }
+                                });
+                            if range.hide_choice != previous_choice {
+                                changed = true;
+                                if range.hide_choice == HideChoice::Custom {
+                                    // Start from what was hidden in this range
+                                    range.custom_hide = match previous_choice {
+                                        HideChoice::SameAsOsdOptions => global_hide,
+                                        HideChoice::Nothing => HideOptions::NOTHING,
+                                        HideChoice::Faa => HideOptions::ALL,
+                                        HideChoice::Custom => range.custom_hide,
+                                    };
+                                }
+                            }
+
+                            if range.hide_choice == HideChoice::Custom {
+                                ui.add_space(8.0);
+                                ui.label("Flight:");
+                                changed |= ui.checkbox(&mut range.custom_hide.gps, "GPS").changed();
+                                changed |= ui.checkbox(&mut range.custom_hide.altitude, "Altitude").changed();
+                                changed |= ui
+                                    .checkbox(&mut range.custom_hide.home_distance, "Home distance")
+                                    .changed();
+                                ui.add_space(8.0);
+                                ui.label("Stats:");
+                                changed |= ui.checkbox(&mut range.custom_hide.stats_altitude, "Altitude").changed();
+                                changed |= ui
+                                    .checkbox(&mut range.custom_hide.stats_home_distance, "Home distance")
+                                    .changed();
+                            }
+                        });
+                        ui.add_space(4.0);
                     });
                 }
                 if let Some(i) = remove {
@@ -146,6 +336,7 @@ impl WalksnailOsdTool {
                             .fold(0.0, f32::max)
                             .min(duration);
                         render_ranges.ranges.push(RangeInput::new(start, duration));
+                        changed = true;
                     }
                     ui.add_space(12.0);
                     ui.label("Enter start and stop as");
@@ -163,22 +354,28 @@ impl WalksnailOsdTool {
 
                 ui.add_space(4.0);
                 ui.label("Render");
-                ui.radio_value(
-                    &mut render_ranges.mode,
-                    RangeRenderMode::WholeVideo,
-                    "the whole video, with the OSD only inside the ranges",
-                );
-                ui.radio_value(
-                    &mut render_ranges.mode,
-                    RangeRenderMode::RangesJoined,
-                    "only the ranges, joined into one file",
-                );
-                if render_ranges.ranges.len() >= 2 {
-                    ui.radio_value(
+                changed |= ui
+                    .radio_value(
                         &mut render_ranges.mode,
-                        RangeRenderMode::RangesSeparate,
-                        "only the ranges, every range as a separate clip (_01, _02, ...)",
-                    );
+                        RangeRenderMode::WholeVideo,
+                        "the whole video, with the OSD only inside the ranges",
+                    )
+                    .changed();
+                changed |= ui
+                    .radio_value(
+                        &mut render_ranges.mode,
+                        RangeRenderMode::RangesJoined,
+                        "only the ranges, joined into one file",
+                    )
+                    .changed();
+                if render_ranges.ranges.len() >= 2 {
+                    changed |= ui
+                        .radio_value(
+                            &mut render_ranges.mode,
+                            RangeRenderMode::RangesSeparate,
+                            "only the ranges, every range as a separate clip (_01, _02, ...)",
+                        )
+                        .changed();
                 }
 
                 match render_ranges.validate(duration) {
@@ -208,15 +405,21 @@ impl WalksnailOsdTool {
                     }
                 }
             });
+
+        // The preview shows what is rendered in the range of the previewed frame
+        if changed {
+            self.update_osd_preview(ctx);
+        }
     }
 }
 
-/// Text field for a time (`m:ss`) or a number field for a video frame number.
-fn range_field(ui: &mut Ui, secs: &mut f32, text: &mut String, in_frames: bool, fps: f32, with_hours: bool) {
+/// Text field for a time (`m:ss`) or a number field for a video frame number. Returns whether the value changed.
+fn range_field(ui: &mut Ui, secs: &mut f32, text: &mut String, in_frames: bool, fps: f32, with_hours: bool) -> bool {
     if in_frames {
         let mut frame = (*secs * fps).round().max(0.0) as u32;
         if ui.add(DragValue::new(&mut frame).speed(1.0)).changed() {
             *secs = frame as f32 / fps;
+            return true;
         }
     } else {
         let width = if with_hours { 70.0 } else { 52.0 };
@@ -224,10 +427,12 @@ fn range_field(ui: &mut Ui, secs: &mut f32, text: &mut String, in_frames: bool, 
         if response.changed() {
             if let Some(parsed) = parse_time(text) {
                 *secs = parsed;
+                return true;
             }
         } else if !response.has_focus() {
             // Show the current value, which may have been set with "From preview"
             *text = format_time(*secs, with_hours);
         }
     }
+    false
 }

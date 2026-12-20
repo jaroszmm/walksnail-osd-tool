@@ -227,6 +227,8 @@ impl WalksnailOsdTool {
         if let (Some(video_info), Some(osd_file), Some(font_file), Some(srt_file)) =
             (&self.video_info, &self.osd_file, &self.font_file, &self.srt_file)
         {
+            // What is rendered in the range of the previewed frame
+            let settings = self.preview_settings();
             Some(create_osd_preview(
                 video_info.width,
                 video_info.height,
@@ -237,8 +239,8 @@ impl WalksnailOsdTool {
                 srt_file.frames.last().unwrap(),
                 font_file,
                 self.srt_font.as_ref().unwrap(),
-                &self.osd_options,
-                &self.srt_options,
+                settings.draw_osd.then_some(&settings.osd_options),
+                settings.draw_srt.then_some(&self.srt_options),
             ))
         } else {
             None
@@ -260,6 +262,12 @@ impl WalksnailOsdTool {
 
     /// Save the previewed frame as a PNG image with a transparent background.
     pub fn save_preview_image(&mut self) {
+        if !self.preview_settings().draw_osd {
+            self.osd_preview.status_message = Some(
+                "Nothing to save: this frame is outside the ranges. Untick \"Follow ranges\" to save it anyway.".into(),
+            );
+            return;
+        }
         let (Some(image), Some(video_path)) = (self.osd_preview_image(), &self.video_file) else {
             return;
         };

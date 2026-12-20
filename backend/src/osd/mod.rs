@@ -8,5 +8,5 @@ mod osd_file;
 
 pub use auto_mask::AutoMasks;
 pub use frame::Frame;
-pub use options::OsdOptions;
+pub use options::{HideOptions, OsdOptions};
 pub use osd_file::OsdFile;

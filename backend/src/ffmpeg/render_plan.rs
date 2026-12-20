@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::osd::HideOptions;
+
 const TOLERANCE_SECS: f32 = 0.001;
 
 /// A part of the video where the OSD is rendered.
@@ -14,6 +16,8 @@ pub struct OsdRange {
     pub end_secs: f32,
     /// Draw the SRT data in this range too (when it is enabled in the SRT options).
     pub include_srt: bool,
+    /// What is hidden in this range. `None` is what is selected in the OSD options.
+    pub hide: Option<HideOptions>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +39,8 @@ pub struct RenderWindow {
     pub end_secs: Option<f32>,
     pub osd: bool,
     pub srt: bool,
+    /// What is hidden in the OSD. `None` is what is selected in the OSD options.
+    pub hide: Option<HideOptions>,
 }
 
 impl RenderWindow {
@@ -70,6 +76,7 @@ impl RenderPlan {
                         end_secs: None,
                         osd: true,
                         srt: true,
+                        hide: None,
                     }],
                 }],
             };
@@ -80,6 +87,7 @@ impl RenderPlan {
             end_secs: Some(range.end_secs),
             osd: true,
             srt: range.include_srt,
+            hide: range.hide,
         };
 
         match mode {
@@ -93,6 +101,7 @@ impl RenderPlan {
                             end_secs: Some(range.start_secs),
                             osd: false,
                             srt: false,
+                            hide: None,
                         });
                     }
                     windows.push(range_window(range));
@@ -104,6 +113,7 @@ impl RenderPlan {
                         end_secs: None,
                         osd: false,
                         srt: false,
+                        hide: None,
                     });
                 }
                 Self {
@@ -217,6 +227,7 @@ mod tests {
             start_secs: start,
             end_secs: end,
             include_srt: srt,
+            hide: None,
         }
     }
 
@@ -226,6 +237,7 @@ mod tests {
             end_secs: end,
             osd,
             srt,
+            hide: None,
         }
     }
 
@@ -320,6 +332,53 @@ mod tests {
         );
         assert_eq!(plan.jobs.len(), 1);
         assert_eq!(plan.jobs[0].output, PathBuf::from(OUT));
+    }
+
+    #[test]
+    fn every_range_keeps_its_own_hide_options() {
+        let altitude = HideOptions {
+            altitude: true,
+            ..HideOptions::NOTHING
+        };
+        let gps = HideOptions {
+            gps: true,
+            ..HideOptions::NOTHING
+        };
+        let ranges = [
+            OsdRange {
+                hide: Some(HideOptions::NOTHING),
+                ..range(10.0, 20.0, true)
+            },
+            OsdRange {
+                hide: Some(altitude),
+                ..range(30.0, 40.0, true)
+            },
+            OsdRange {
+                hide: Some(gps),
+                ..range(50.0, 60.0, true)
+            },
+            range(70.0, 80.0, true), // follows the OSD options
+        ];
+        let hide_of = |plan: &RenderPlan| -> Vec<Option<HideOptions>> {
+            plan.jobs
+                .iter()
+                .flat_map(|job| &job.windows)
+                .filter(|window| window.osd)
+                .map(|window| window.hide)
+                .collect()
+        };
+        let expected = vec![Some(HideOptions::NOTHING), Some(altitude), Some(gps), None];
+        for mode in [
+            RangeRenderMode::WholeVideo,
+            RangeRenderMode::RangesJoined,
+            RangeRenderMode::RangesSeparate,
+        ] {
+            let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, mode);
+            assert_eq!(hide_of(&plan), expected, "{mode:?}");
+        }
+        // the gaps never have the OSD, so there is nothing to hide
+        let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, RangeRenderMode::WholeVideo);
+        assert!(plan.jobs[0].windows.iter().filter(|w| !w.osd).all(|w| w.hide.is_none()));
     }
 
     #[test]

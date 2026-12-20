@@ -33,7 +33,7 @@ impl WalksnailOsdTool {
 
                 separator_with_space(ui, 10.0);
 
-                self.render_ranges_options(ui);
+                self.render_ranges_options(ui, ctx);
 
                 separator_with_space(ui, 10.0);
 
@@ -120,6 +120,8 @@ impl WalksnailOsdTool {
                             if ui.add_enabled(self.all_files_loaded(), Button::new(txt))
                                 .on_disabled_hover_text(tooltip_text("First load the input files")).clicked() {
                                 self.osd_preview.mask_edit_mode_enabled = !self.osd_preview.mask_edit_mode_enabled;
+                                // While editing the mask the preview shows all the OSD, outside of the ranges too
+                                self.update_osd_preview(ctx);
                             }
                             if ui.button("Reset").clicked() {
                                 self.osd_options.reset_mask();
@@ -323,10 +325,26 @@ impl WalksnailOsdTool {
                         {
                             self.save_preview_image();
                         }
+                        if !self.render_ranges.ranges.is_empty() {
+                            let mut follow_ranges = !self.render_ranges.preview_ignores_ranges;
+                            if ui
+                                .checkbox(&mut follow_ranges, "Follow ranges")
+                                .on_hover_text(tooltip_text(
+                                    "Show the frame as it is rendered: with the hide options of its range, or without OSD outside the ranges. Untick to show it with the OSD options of the whole video.",
+                                ))
+                                .changed()
+                            {
+                                self.render_ranges.preview_ignores_ranges = !follow_ranges;
+                                self.update_osd_preview(ctx);
+                            }
+                        }
                         if let Some(message) = &self.osd_preview.status_message {
                             ui.label(message);
                         }
                     });
+                    if let Some(note) = self.preview_note() {
+                        ui.label(note);
+                    }
                 }
             });
     }
