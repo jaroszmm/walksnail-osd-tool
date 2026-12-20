@@ -118,6 +118,9 @@ pub struct OsdPreview {
     #[derivative(Default(value = "1"))]
     pub preview_frame: u32,
     pub mask_edit_mode_enabled: bool,
+    /// Size of the preview as a percentage of the largest size that fits the window
+    #[derivative(Default(value = "100.0"))]
+    pub size_percent: f32,
     /// Result of the last "Save frame as image"
     pub status_message: Option<String>,
 }

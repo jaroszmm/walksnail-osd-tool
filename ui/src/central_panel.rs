@@ -16,7 +16,10 @@ impl WalksnailOsdTool {
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         CentralPanel::default().show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
-                ui.style_mut().spacing.slider_width = self.ui_dimensions.osd_position_sliders_length;
+                // Shorter sliders in a narrow window so the rows of options are not cut off
+                ui.style_mut().spacing.slider_width =
+                    (ui.available_width() - self.ui_dimensions.options_column1_width - 330.0)
+                        .clamp(60.0, self.ui_dimensions.osd_position_sliders_length);
 
                 self.osd_options(ui, ctx);
 
@@ -268,8 +271,16 @@ impl WalksnailOsdTool {
             .default_open(true)
             .show_unindented(ui, |ui| {
                 if let (Some(handle), Some(video_info)) = (&self.osd_preview.texture_handle, &self.video_info) {
-                    let preview_width = ui.available_width();
                     let aspect_ratio = video_info.width as f32 / video_info.height as f32;
+                    // The preview fits in the part of the panel that is visible and takes at most 40% of the
+                    // window height. That keeps it from becoming huge in a large window and from being cut
+                    // off in a small one.
+                    let visible_width = (ui.clip_rect().right() - ui.cursor().left()).max(100.0);
+                    let max_height = ctx.screen_rect().height() * 0.4;
+                    let largest_width = visible_width
+                        .min(max_height * aspect_ratio)
+                        .min(video_info.width as f32);
+                    let preview_width = (largest_width * self.osd_preview.size_percent / 100.0).max(100.0);
                     let preview_height = preview_width / aspect_ratio;
                     let image = Image::new(handle).fit_to_exact_size(Vec2::new(preview_width, preview_height));
                     let rect = ui.add(image.bg_fill(Color32::LIGHT_GRAY)).rect;
@@ -292,6 +303,14 @@ impl WalksnailOsdTool {
                         if preview_frame_slider.changed() {
                             self.update_osd_preview(ctx);
                         }
+
+                        ui.add_space(12.0);
+                        ui.label("Size");
+                        ui.add(
+                            Slider::new(&mut self.osd_preview.size_percent, 30.0..=100.0)
+                                .suffix("%")
+                                .fixed_decimals(0),
+                        );
                     });
 
                     ui.horizontal(|ui| {
