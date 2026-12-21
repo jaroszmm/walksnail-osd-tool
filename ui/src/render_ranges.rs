@@ -180,13 +180,22 @@ impl WalksnailOsdTool {
         }
     }
 
-    /// Time in the video of the frame that is selected in the preview.
-    pub fn preview_video_time(&self) -> Option<f32> {
+    /// Start and end (in seconds) of the part of the video in which the frame selected in the preview is shown.
+    pub fn preview_video_interval(&self) -> Option<(f32, f32)> {
         let osd_file = self.osd_file.as_ref()?;
-        let frame = osd_file
-            .frames
-            .get((self.osd_preview.preview_frame as usize).checked_sub(1)?)?;
-        Some(frame.time_millis as f32 / 1000.0 * self.osd_speed_factor())
+        let video_info = self.video_info.as_ref()?;
+        osd_file.frame_interval_secs(
+            (self.osd_preview.preview_frame as usize).checked_sub(1)?,
+            self.osd_speed_factor(),
+            video_info.duration.as_secs_f32(),
+        )
+    }
+
+    /// Time in the video that represents the frame selected in the preview: the middle of the part in
+    /// which it is shown, so it does not depend on exactly where a range starts or stops.
+    fn preview_video_time(&self) -> Option<f32> {
+        let (start, end) = self.preview_video_interval()?;
+        Some((start + end) / 2.0)
     }
 
     /// Whether the preview shows what is rendered in the ranges. Not when the mask is edited because
@@ -236,13 +245,21 @@ impl WalksnailOsdTool {
         }
     }
 
-    /// Short text under the preview about which range it shows.
+    /// Short text under the preview: where the previewed frame is in the video and which range it is in.
     pub fn preview_note(&self) -> Option<String> {
+        let (start, _) = self.preview_video_interval()?;
+        let video_info = self.video_info.as_ref()?;
+        // The preview counts OSD frames, ranges are entered as time or as video frames
+        let position = format!(
+            "Preview frame {} is at {} (video frame {}).",
+            self.osd_preview.preview_frame,
+            format_time(start, video_info.duration.as_secs_f32() >= 3600.0),
+            (start * video_info.frame_rate).round() as u32
+        );
         if !self.preview_follows_ranges() {
-            return None;
+            return Some(position);
         }
-        let video_time = self.preview_video_time()?;
-        Some(match self.render_ranges.range_at(video_time) {
+        let range_note = match self.render_ranges.range_at(self.preview_video_time()?) {
             Some((i, range)) => {
                 let hidden = match range.hide_choice {
                     HideChoice::SameAsOsdOptions => "OSD as in the OSD options",
@@ -250,13 +267,14 @@ impl WalksnailOsdTool {
                     HideChoice::Faa => "FAA mode",
                     HideChoice::Custom => "custom hiding",
                 };
-                format!("This frame is in range {}: {hidden}.", i + 1)
+                format!("It is in range {}: {hidden}.", i + 1)
             }
             None if self.render_ranges.mode == RangeRenderMode::WholeVideo => {
-                "This frame is outside the ranges: the options for the whole video apply.".into()
+                "It is outside the ranges: the options for the whole video apply.".into()
             }
-            None => "This frame is outside the ranges: it is not rendered.".into(),
-        })
+            None => "It is outside the ranges: it is not rendered.".into(),
+        };
+        Some(format!("{position} {range_note}"))
     }
 
     pub fn render_ranges_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -271,7 +289,7 @@ impl WalksnailOsdTool {
                 let duration = video_info.duration.as_secs_f32();
                 let fps = video_info.frame_rate;
                 let with_hours = duration >= 3600.0;
-                let preview_time = self.preview_video_time();
+                let preview_interval = self.preview_video_interval();
                 let global_hide = self.osd_options.hide_options();
                 let global_srt = self.srt_options.items();
                 let output_path = self.video_file.as_ref().map(|path| get_output_video_path(path));
@@ -300,11 +318,11 @@ impl WalksnailOsdTool {
                                 with_hours,
                             );
                             if ui
-                                .add_enabled(preview_time.is_some(), egui::Button::new("From preview"))
-                                .on_hover_text(tooltip_text("Use the time of the frame selected in the preview."))
+                                .add_enabled(preview_interval.is_some(), egui::Button::new("From preview"))
+                                .on_hover_text(tooltip_text("Start at the frame selected in the preview."))
                                 .clicked()
                             {
-                                range.start_secs = preview_time.unwrap_or(range.start_secs);
+                                range.start_secs = preview_interval.map_or(range.start_secs, |(start, _)| start);
                                 changed = true;
                             }
 
@@ -313,11 +331,13 @@ impl WalksnailOsdTool {
                             changed |=
                                 range_field(ui, &mut range.end_secs, &mut range.end_text, in_frames, fps, with_hours);
                             if ui
-                                .add_enabled(preview_time.is_some(), egui::Button::new("From preview"))
-                                .on_hover_text(tooltip_text("Use the time of the frame selected in the preview."))
+                                .add_enabled(preview_interval.is_some(), egui::Button::new("From preview"))
+                                .on_hover_text(tooltip_text(
+                                    "Stop after the frame selected in the preview, so it is still inside the range. For the last frame that is the end of the video.",
+                                ))
                                 .clicked()
                             {
-                                range.end_secs = preview_time.unwrap_or(range.end_secs);
+                                range.end_secs = preview_interval.map_or(range.end_secs, |(_, end)| end);
                                 changed = true;
                             }
 
@@ -433,8 +453,10 @@ impl WalksnailOsdTool {
                         .on_hover_text(tooltip_text(
                             "Minutes and seconds (m:ss), or hours, minutes and seconds (h:mm:ss) for long videos.",
                         ));
-                    ui.radio_value(&mut render_ranges.in_frames, true, "frame number")
-                        .on_hover_text(tooltip_text("Frame number of the video, counted from 0."));
+                    ui.radio_value(&mut render_ranges.in_frames, true, "video frame number")
+                        .on_hover_text(tooltip_text(
+                            "Frame number of the video, counted from 0. This is not the frame number of the preview, which counts OSD frames.",
+                        ));
                 });
 
                 if render_ranges.ranges.is_empty() {

@@ -21,6 +21,18 @@ pub struct OsdFile {
 }
 
 impl OsdFile {
+    /// The part of the video (start and end in seconds) in which the OSD frame with this index is shown.
+    /// `speed_factor` converts the time of the OSD file to the time of the video. The last OSD frame is
+    /// shown until the end of the video, which is for example the stats screen after landing.
+    pub fn frame_interval_secs(&self, index: usize, speed_factor: f32, video_duration_secs: f32) -> Option<(f32, f32)> {
+        let start = self.frames.get(index)?.time_millis as f32 / 1000.0 * speed_factor;
+        let end = match self.frames.get(index + 1) {
+            Some(next) => next.time_millis as f32 / 1000.0 * speed_factor,
+            None => video_duration_secs.max(start),
+        };
+        Some((start, end))
+    }
+
     #[tracing::instrument(ret, err)]
     pub fn open(path: PathBuf) -> Result<Self, OsdFileError> {
         let mut bytes = fs::read(&path)?;
@@ -86,6 +98,18 @@ mod tests {
         let path = std::env::temp_dir().join(format!("wsosd-test-{}.osd", std::process::id()));
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn frame_interval_runs_to_the_next_frame_and_the_last_one_to_the_end_of_the_video() {
+        let path = synthetic_inav_file();
+        let osd = OsdFile::open(path.clone()).unwrap();
+        fs::remove_file(path).ok();
+
+        // frames at 0 ms and 16 ms of the OSD file, which is played at double speed
+        assert_eq!(osd.frame_interval_secs(0, 2.0, 5.0), Some((0.0, 0.032)));
+        assert_eq!(osd.frame_interval_secs(1, 2.0, 5.0), Some((0.032, 5.0)));
+        assert_eq!(osd.frame_interval_secs(2, 2.0, 5.0), None);
     }
 
     #[test]
