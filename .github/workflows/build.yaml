@@ -100,6 +100,24 @@ jobs:
           7z a temp.zip Walksnail\ OSD\ Tool.app
           mv temp.zip ${{ github.workspace }}/_deploy/walksnail-osd-tool-${{ matrix.targets.fancy_name }}.zip
 
+      - name: Create portable Windows build
+        if: ${{ matrix.targets.name == 'windows64' }}
+        shell: bash
+        run: |
+          dir=portable/walksnail-osd-tool-portable
+          ffmpeg=ext/ffmpeg/windows64/ffmpeg-6.0-essentials_build
+          mkdir -p "$dir/bin" "$dir/ffmpeg"
+          cp target/release/walksnail-osd-tool.exe "$dir/bin/"
+          cp "$ffmpeg/bin/ffmpeg.exe" "$ffmpeg/bin/ffprobe.exe" "$ffmpeg/LICENSE" "$dir/ffmpeg/"
+          printf 'Run bin\\walksnail-osd-tool.exe\r\nKeep the bin and ffmpeg folders together.\r\n' > "$dir/README.txt"
+
+      - name: Save portable Windows build
+        if: ${{ matrix.targets.name == 'windows64' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: walksnail-osd-tool-windows64-portable
+          path: portable
+
       - name: Save binaries
         uses: actions/upload-artifact@v4
         with:

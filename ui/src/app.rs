@@ -240,7 +240,7 @@ impl WalksnailOsdTool {
                 font_file,
                 self.srt_font.as_ref().unwrap(),
                 settings.draw_osd.then_some(&settings.osd_options),
-                settings.draw_srt.then_some(&self.srt_options),
+                settings.draw_srt.then_some(&settings.srt_options),
             ))
         } else {
             None
@@ -264,7 +264,8 @@ impl WalksnailOsdTool {
     pub fn save_preview_image(&mut self) {
         if !self.preview_settings().draw_osd {
             self.osd_preview.status_message = Some(
-                "Nothing to save: this frame is outside the ranges. Untick \"Follow ranges\" to save it anyway.".into(),
+                "Nothing to save: this frame is not rendered (outside the ranges). Render the whole video to save it."
+                    .into(),
             );
             return;
         }

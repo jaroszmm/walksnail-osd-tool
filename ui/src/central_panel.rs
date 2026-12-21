@@ -325,19 +325,6 @@ impl WalksnailOsdTool {
                         {
                             self.save_preview_image();
                         }
-                        if !self.render_ranges.ranges.is_empty() {
-                            let mut follow_ranges = !self.render_ranges.preview_ignores_ranges;
-                            if ui
-                                .checkbox(&mut follow_ranges, "Follow ranges")
-                                .on_hover_text(tooltip_text(
-                                    "Show the frame as it is rendered: with the hide options of its range, or without OSD outside the ranges. Untick to show it with the OSD options of the whole video.",
-                                ))
-                                .changed()
-                            {
-                                self.render_ranges.preview_ignores_ranges = !follow_ranges;
-                                self.update_osd_preview(ctx);
-                            }
-                        }
                         if let Some(message) = &self.osd_preview.status_message {
                             ui.label(message);
                         }

@@ -4,5 +4,5 @@ mod options;
 mod srt_file;
 
 pub use frame::{SrtFrame, SrtFrameData};
-pub use options::SrtOptions;
+pub use options::{SrtItems, SrtOptions};
 pub use srt_file::SrtFile;

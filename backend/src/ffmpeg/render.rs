@@ -189,10 +189,14 @@ fn run_render_plan(
                 }
             };
 
-            // What is hidden can be different for every range
+            // What is hidden and which SRT data is shown can be different for every range
             let window_osd_options = match window.hide {
                 Some(hide) => context.osd_options.with_hide_options(hide),
                 None => context.osd_options.clone(),
+            };
+            let window_srt_options = match window.srt {
+                Some(items) => context.srt_options.with_items(items),
+                None => context.srt_options.clone(),
             };
 
             // Iterator over decoded video and OSD frames
@@ -204,14 +208,14 @@ fn run_render_plan(
                 context.font_file.clone(),
                 context.srt_font.clone(),
                 &window_osd_options,
-                &context.srt_options,
+                &window_srt_options,
                 from_ffmpeg_tx.clone(),
                 to_ffmpeg_rx.clone(),
                 context.chroma_key,
                 WindowSettings {
                     time_offset_secs: window.start_secs,
-                    osd_enabled: window.osd,
-                    srt_enabled: window.srt,
+                    osd_enabled: true,
+                    srt_enabled: window_srt_options.items().any(),
                     progress_offset: frames_done,
                     report_finished: is_last_window,
                 },

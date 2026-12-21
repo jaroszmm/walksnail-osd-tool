@@ -1,6 +1,7 @@
 use backend::{
     ffmpeg::{format_time, parse_time, validate_ranges, OsdRange, RangeRenderMode, RenderPlan},
     osd::{HideOptions, OsdOptions},
+    srt::{SrtItems, SrtOptions},
 };
 use egui::{CollapsingHeader, Color32, DragValue, RichText, TextEdit, Ui};
 
@@ -16,8 +17,6 @@ pub struct RenderRanges {
     pub mode: RangeRenderMode,
     /// Enter the start and stop as video frame numbers instead of time.
     pub in_frames: bool,
-    /// Show the preview with the OSD options of the whole video instead of what is rendered in the ranges.
-    pub preview_ignores_ranges: bool,
 }
 
 /// What is hidden in a range.
@@ -54,10 +53,45 @@ impl HideChoice {
     }
 }
 
+/// Which SRT data is shown in a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SrtChoice {
+    /// The items selected in the SRT options.
+    #[default]
+    SameAsSrtOptions,
+    NoData,
+    AllData,
+    Custom,
+}
+
+impl SrtChoice {
+    const ALL: [Self; 4] = [Self::SameAsSrtOptions, Self::NoData, Self::AllData, Self::Custom];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SameAsSrtOptions => "Same as SRT options",
+            Self::NoData => "No SRT data",
+            Self::AllData => "All SRT data",
+            Self::Custom => "Custom",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::SameAsSrtOptions => "Show the SRT data that is ticked in the SRT options.",
+            Self::NoData => "Do not show any SRT data in this range.",
+            Self::AllData => "Show all the SRT data in this range.",
+            Self::Custom => "Choose which SRT data is shown in this range.",
+        }
+    }
+}
+
 pub struct RangeInput {
     pub start_secs: f32,
     pub end_secs: f32,
-    pub include_srt: bool,
+    pub srt_choice: SrtChoice,
+    /// What is shown when `srt_choice` is `Custom`
+    pub custom_srt: SrtItems,
     pub hide_choice: HideChoice,
     /// What is hidden when `hide_choice` is `Custom`
     pub custom_hide: HideOptions,
@@ -70,7 +104,8 @@ impl RangeInput {
         Self {
             start_secs,
             end_secs,
-            include_srt: true,
+            srt_choice: SrtChoice::default(),
+            custom_srt: SrtItems::ALL,
             hide_choice: HideChoice::default(),
             custom_hide: HideOptions::NOTHING,
             start_text: String::new(),
@@ -87,6 +122,16 @@ impl RangeInput {
             HideChoice::Custom => Some(self.custom_hide),
         }
     }
+
+    /// Which SRT data is shown in this range. `None` is what is selected in the SRT options.
+    pub fn srt_items(&self) -> Option<SrtItems> {
+        match self.srt_choice {
+            SrtChoice::SameAsSrtOptions => None,
+            SrtChoice::NoData => Some(SrtItems::NONE),
+            SrtChoice::AllData => Some(SrtItems::ALL),
+            SrtChoice::Custom => Some(self.custom_srt),
+        }
+    }
 }
 
 impl RenderRanges {
@@ -96,8 +141,8 @@ impl RenderRanges {
             .map(|range| OsdRange {
                 start_secs: range.start_secs,
                 end_secs: range.end_secs,
-                include_srt: range.include_srt,
                 hide: range.hide_options(),
+                srt: range.srt_items(),
             })
             .collect()
     }
@@ -118,6 +163,8 @@ impl RenderRanges {
 /// What the preview shows: the frame as it is rendered.
 pub struct PreviewSettings {
     pub osd_options: OsdOptions,
+    pub srt_options: SrtOptions,
+    /// False for a frame that is not rendered
     pub draw_osd: bool,
     pub draw_srt: bool,
 }
@@ -142,20 +189,19 @@ impl WalksnailOsdTool {
         Some(frame.time_millis as f32 / 1000.0 * self.osd_speed_factor())
     }
 
-    /// Whether the preview shows what is rendered in the ranges instead of the options of the whole video.
-    /// Not when the mask is edited because then all the OSD has to be visible.
+    /// Whether the preview shows what is rendered in the ranges. Not when the mask is edited because
+    /// then all the OSD has to be visible.
     fn preview_follows_ranges(&self) -> bool {
-        !self.render_ranges.ranges.is_empty()
-            && !self.render_ranges.preview_ignores_ranges
-            && !self.osd_preview.mask_edit_mode_enabled
+        !self.render_ranges.ranges.is_empty() && !self.osd_preview.mask_edit_mode_enabled
     }
 
-    /// The OSD options and what is drawn for the frame in the preview.
+    /// The options and what is drawn for the frame in the preview: exactly what is rendered.
     pub fn preview_settings(&self) -> PreviewSettings {
         let whole_video = PreviewSettings {
             osd_options: self.osd_options.clone(),
+            srt_options: self.srt_options.clone(),
             draw_osd: true,
-            draw_srt: true,
+            draw_srt: self.srt_options.items().any(),
         };
         if !self.preview_follows_ranges() {
             return whole_video;
@@ -164,15 +210,24 @@ impl WalksnailOsdTool {
             return whole_video;
         };
         match self.render_ranges.range_at(video_time) {
-            Some((_, range)) => PreviewSettings {
-                osd_options: match range.hide_options() {
-                    Some(hide) => self.osd_options.with_hide_options(hide),
-                    None => self.osd_options.clone(),
-                },
-                draw_osd: true,
-                draw_srt: range.include_srt,
-            },
-            // Rendered without OSD, or not rendered at all
+            Some((_, range)) => {
+                let srt_options = match range.srt_items() {
+                    Some(items) => self.srt_options.with_items(items),
+                    None => self.srt_options.clone(),
+                };
+                PreviewSettings {
+                    osd_options: match range.hide_options() {
+                        Some(hide) => self.osd_options.with_hide_options(hide),
+                        None => self.osd_options.clone(),
+                    },
+                    draw_srt: srt_options.items().any(),
+                    srt_options,
+                    draw_osd: true,
+                }
+            }
+            // Outside of the ranges the options for the whole video apply
+            None if self.render_ranges.mode == RangeRenderMode::WholeVideo => whole_video,
+            // This part of the video is not rendered at all
             None => PreviewSettings {
                 draw_osd: false,
                 draw_srt: false,
@@ -190,7 +245,7 @@ impl WalksnailOsdTool {
         Some(match self.render_ranges.range_at(video_time) {
             Some((i, range)) => {
                 let hidden = match range.hide_choice {
-                    HideChoice::SameAsOsdOptions => "hidden as in the OSD options",
+                    HideChoice::SameAsOsdOptions => "OSD as in the OSD options",
                     HideChoice::Nothing => "nothing hidden",
                     HideChoice::Faa => "FAA mode",
                     HideChoice::Custom => "custom hiding",
@@ -198,7 +253,7 @@ impl WalksnailOsdTool {
                 format!("This frame is in range {}: {hidden}.", i + 1)
             }
             None if self.render_ranges.mode == RangeRenderMode::WholeVideo => {
-                "This frame is outside the ranges: it is rendered without OSD.".into()
+                "This frame is outside the ranges: the options for the whole video apply.".into()
             }
             None => "This frame is outside the ranges: it is not rendered.".into(),
         })
@@ -218,6 +273,7 @@ impl WalksnailOsdTool {
                 let with_hours = duration >= 3600.0;
                 let preview_time = self.preview_video_time();
                 let global_hide = self.osd_options.hide_options();
+                let global_srt = self.srt_options.items();
                 let output_path = self.video_file.as_ref().map(|path| get_output_video_path(path));
 
                 let render_ranges = &mut self.render_ranges;
@@ -266,12 +322,6 @@ impl WalksnailOsdTool {
                             }
 
                             ui.add_space(12.0);
-                            changed |= ui
-                                .checkbox(&mut range.include_srt, "SRT data")
-                                .on_hover_text(tooltip_text(
-                                    "Also draw the SRT data in this range (when it is enabled under SRT Options).",
-                                ))
-                                .changed();
                             if ui.button("Remove").clicked() {
                                 remove = Some(i);
                                 changed = true;
@@ -320,6 +370,45 @@ impl WalksnailOsdTool {
                                     .changed();
                             }
                         });
+
+                        // Which SRT data is shown in this range
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(22.0);
+                            ui.label("SRT");
+                            let previous_choice = range.srt_choice;
+                            egui::ComboBox::from_id_source("srt_choice")
+                                .selected_text(range.srt_choice.label())
+                                .show_ui(ui, |ui| {
+                                    for choice in SrtChoice::ALL {
+                                        ui.selectable_value(&mut range.srt_choice, choice, choice.label())
+                                            .on_hover_text(tooltip_text(choice.tooltip()));
+                                    }
+                                });
+                            if range.srt_choice != previous_choice {
+                                changed = true;
+                                if range.srt_choice == SrtChoice::Custom {
+                                    // Start from what was shown in this range
+                                    range.custom_srt = match previous_choice {
+                                        SrtChoice::SameAsSrtOptions => global_srt,
+                                        SrtChoice::NoData => SrtItems::NONE,
+                                        SrtChoice::AllData => SrtItems::ALL,
+                                        SrtChoice::Custom => range.custom_srt,
+                                    };
+                                }
+                            }
+
+                            if range.srt_choice == SrtChoice::Custom {
+                                ui.add_space(8.0);
+                                let items = &mut range.custom_srt;
+                                changed |= ui.checkbox(&mut items.time, "Time").changed();
+                                changed |= ui.checkbox(&mut items.sbat, "SBat").changed();
+                                changed |= ui.checkbox(&mut items.gbat, "GBat").changed();
+                                changed |= ui.checkbox(&mut items.signal, "Signal").changed();
+                                changed |= ui.checkbox(&mut items.latency, "Latency").changed();
+                                changed |= ui.checkbox(&mut items.bitrate, "Bitrate").changed();
+                                changed |= ui.checkbox(&mut items.distance, "Distance").changed();
+                            }
+                        });
                         ui.add_space(4.0);
                     });
                 }
@@ -358,7 +447,7 @@ impl WalksnailOsdTool {
                     .radio_value(
                         &mut render_ranges.mode,
                         RangeRenderMode::WholeVideo,
-                        "the whole video, with the OSD only inside the ranges",
+                        "the whole video (outside the ranges the options for the whole video apply)",
                     )
                     .changed();
                 changed |= ui

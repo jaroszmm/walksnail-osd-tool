@@ -5,24 +5,24 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::osd::HideOptions;
+use crate::{osd::HideOptions, srt::SrtItems};
 
 const TOLERANCE_SECS: f32 = 0.001;
 
-/// A part of the video where the OSD is rendered.
+/// A part of the video that gets its own hide options and SRT data.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OsdRange {
     pub start_secs: f32,
     pub end_secs: f32,
-    /// Draw the SRT data in this range too (when it is enabled in the SRT options).
-    pub include_srt: bool,
-    /// What is hidden in this range. `None` is what is selected in the OSD options.
+    /// What is hidden in the OSD in this range. `None` is what is selected in the OSD options.
     pub hide: Option<HideOptions>,
+    /// Which SRT data is shown in this range. `None` is what is selected in the SRT options.
+    pub srt: Option<SrtItems>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RangeRenderMode {
-    /// The whole video is rendered, the OSD is only drawn inside the ranges.
+    /// The whole video is rendered. Outside of the ranges the options for the whole video apply.
     #[default]
     WholeVideo,
     /// Only the ranges are rendered, joined together in one file.
@@ -37,10 +37,10 @@ pub struct RenderWindow {
     pub start_secs: f32,
     /// `None` is until the end of the video.
     pub end_secs: Option<f32>,
-    pub osd: bool,
-    pub srt: bool,
     /// What is hidden in the OSD. `None` is what is selected in the OSD options.
     pub hide: Option<HideOptions>,
+    /// Which SRT data is shown. `None` is what is selected in the SRT options.
+    pub srt: Option<SrtItems>,
 }
 
 impl RenderWindow {
@@ -67,28 +67,28 @@ impl RenderPlan {
         let mut ranges = ranges.to_vec();
         ranges.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
 
+        // A part of the video for which the options for the whole video apply
+        let default_window = |start_secs: f32, end_secs: Option<f32>| RenderWindow {
+            start_secs,
+            end_secs,
+            hide: None,
+            srt: None,
+        };
+        let range_window = |range: &OsdRange| RenderWindow {
+            start_secs: range.start_secs,
+            end_secs: Some(range.end_secs),
+            hide: range.hide,
+            srt: range.srt,
+        };
+
         if ranges.is_empty() {
             return Self {
                 jobs: vec![RenderJob {
                     output: output.to_path_buf(),
-                    windows: vec![RenderWindow {
-                        start_secs: 0.0,
-                        end_secs: None,
-                        osd: true,
-                        srt: true,
-                        hide: None,
-                    }],
+                    windows: vec![default_window(0.0, None)],
                 }],
             };
         }
-
-        let range_window = |range: &OsdRange| RenderWindow {
-            start_secs: range.start_secs,
-            end_secs: Some(range.end_secs),
-            osd: true,
-            srt: range.include_srt,
-            hide: range.hide,
-        };
 
         match mode {
             RangeRenderMode::WholeVideo => {
@@ -96,25 +96,13 @@ impl RenderPlan {
                 let mut cursor = 0.0;
                 for range in &ranges {
                     if range.start_secs > cursor + TOLERANCE_SECS {
-                        windows.push(RenderWindow {
-                            start_secs: cursor,
-                            end_secs: Some(range.start_secs),
-                            osd: false,
-                            srt: false,
-                            hide: None,
-                        });
+                        windows.push(default_window(cursor, Some(range.start_secs)));
                     }
                     windows.push(range_window(range));
                     cursor = range.end_secs;
                 }
                 if cursor < video_duration_secs - TOLERANCE_SECS {
-                    windows.push(RenderWindow {
-                        start_secs: cursor,
-                        end_secs: None,
-                        osd: false,
-                        srt: false,
-                        hide: None,
-                    });
+                    windows.push(default_window(cursor, None));
                 }
                 Self {
                     jobs: vec![RenderJob {
@@ -222,22 +210,21 @@ pub fn parse_time(text: &str) -> Option<f32> {
 mod tests {
     use super::*;
 
-    fn range(start: f32, end: f32, srt: bool) -> OsdRange {
+    fn range(start: f32, end: f32) -> OsdRange {
         OsdRange {
             start_secs: start,
             end_secs: end,
-            include_srt: srt,
             hide: None,
+            srt: None,
         }
     }
 
-    fn window(start: f32, end: Option<f32>, osd: bool, srt: bool) -> RenderWindow {
+    fn window(start: f32, end: Option<f32>) -> RenderWindow {
         RenderWindow {
             start_secs: start,
             end_secs: end,
-            osd,
-            srt,
             hide: None,
+            srt: None,
         }
     }
 
@@ -245,7 +232,7 @@ mod tests {
     const DURATION: f32 = 217.0;
 
     #[test]
-    fn no_ranges_renders_the_whole_video_with_osd() {
+    fn no_ranges_renders_the_whole_video_with_the_options_for_the_whole_video() {
         for mode in [
             RangeRenderMode::WholeVideo,
             RangeRenderMode::RangesJoined,
@@ -254,24 +241,39 @@ mod tests {
             let plan = RenderPlan::new(Path::new(OUT), DURATION, &[], mode);
             assert_eq!(plan.jobs.len(), 1);
             assert_eq!(plan.jobs[0].output, PathBuf::from(OUT));
-            assert_eq!(plan.jobs[0].windows, vec![window(0.0, None, true, true)]);
+            assert_eq!(plan.jobs[0].windows, vec![window(0.0, None)]);
         }
     }
 
     #[test]
-    fn whole_video_has_osd_only_inside_the_ranges() {
-        // first 10 s without OSD, then 2 min with OSD, then a gap and another range, then 20 s without
-        let ranges = [range(10.0, 130.0, true), range(150.0, 197.0, false)];
+    fn whole_video_uses_the_options_for_the_whole_video_outside_the_ranges() {
+        let altitude = HideOptions {
+            altitude: true,
+            ..HideOptions::NOTHING
+        };
+        let no_srt = SrtItems::NONE;
+        let ranges = [
+            OsdRange {
+                hide: Some(altitude),
+                srt: Some(no_srt),
+                ..range(10.0, 130.0)
+            },
+            range(150.0, 197.0),
+        ];
         let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, RangeRenderMode::WholeVideo);
         assert_eq!(plan.jobs.len(), 1);
         assert_eq!(
             plan.jobs[0].windows,
             vec![
-                window(0.0, Some(10.0), false, false),
-                window(10.0, Some(130.0), true, true),
-                window(130.0, Some(150.0), false, false),
-                window(150.0, Some(197.0), true, false),
-                window(197.0, None, false, false),
+                window(0.0, Some(10.0)),
+                RenderWindow {
+                    hide: Some(altitude),
+                    srt: Some(no_srt),
+                    ..window(10.0, Some(130.0))
+                },
+                window(130.0, Some(150.0)),
+                window(150.0, Some(197.0)),
+                window(197.0, None),
             ]
         );
         assert_eq!(plan.total_frames(DURATION, 60.0), (217.0_f32 * 60.0) as u32);
@@ -279,35 +281,29 @@ mod tests {
 
     #[test]
     fn whole_video_without_gaps_at_the_start_and_end() {
-        let ranges = [range(0.0, 100.0, true), range(100.0, 217.0, true)];
+        let ranges = [range(0.0, 100.0), range(100.0, 217.0)];
         let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, RangeRenderMode::WholeVideo);
         assert_eq!(
             plan.jobs[0].windows,
-            vec![
-                window(0.0, Some(100.0), true, true),
-                window(100.0, Some(217.0), true, true)
-            ]
+            vec![window(0.0, Some(100.0)), window(100.0, Some(217.0))]
         );
     }
 
     #[test]
     fn joined_ranges_are_one_file_without_the_gaps() {
-        let ranges = [range(10.0, 20.0, true), range(50.0, 80.0, false)];
+        let ranges = [range(10.0, 20.0), range(50.0, 80.0)];
         let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, RangeRenderMode::RangesJoined);
         assert_eq!(plan.jobs.len(), 1);
         assert_eq!(
             plan.jobs[0].windows,
-            vec![
-                window(10.0, Some(20.0), true, true),
-                window(50.0, Some(80.0), true, false)
-            ]
+            vec![window(10.0, Some(20.0)), window(50.0, Some(80.0))]
         );
         assert_eq!(plan.total_frames(DURATION, 60.0), 2400);
     }
 
     #[test]
     fn separate_clips_are_numbered() {
-        let ranges = [range(50.0, 80.0, true), range(10.0, 20.0, true)]; // entered out of order
+        let ranges = [range(50.0, 80.0), range(10.0, 20.0)]; // entered out of order
         let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, RangeRenderMode::RangesSeparate);
         assert_eq!(plan.jobs.len(), 2);
         assert_eq!(
@@ -318,8 +314,8 @@ mod tests {
             plan.jobs[1].output,
             PathBuf::from("/videos/AvatarG0001_with_osd_02.mp4")
         );
-        assert_eq!(plan.jobs[0].windows, vec![window(10.0, Some(20.0), true, true)]);
-        assert_eq!(plan.jobs[1].windows, vec![window(50.0, Some(80.0), true, true)]);
+        assert_eq!(plan.jobs[0].windows, vec![window(10.0, Some(20.0))]);
+        assert_eq!(plan.jobs[1].windows, vec![window(50.0, Some(80.0))]);
     }
 
     #[test]
@@ -327,7 +323,7 @@ mod tests {
         let plan = RenderPlan::new(
             Path::new(OUT),
             DURATION,
-            &[range(10.0, 20.0, true)],
+            &[range(10.0, 20.0)],
             RangeRenderMode::RangesSeparate,
         );
         assert_eq!(plan.jobs.len(), 1);
@@ -335,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn every_range_keeps_its_own_hide_options() {
+    fn every_range_keeps_its_own_hide_options_and_srt_items() {
         let altitude = HideOptions {
             altitude: true,
             ..HideOptions::NOTHING
@@ -344,50 +340,70 @@ mod tests {
             gps: true,
             ..HideOptions::NOTHING
         };
+        let latency = SrtItems {
+            latency: true,
+            ..SrtItems::NONE
+        };
         let ranges = [
             OsdRange {
                 hide: Some(HideOptions::NOTHING),
-                ..range(10.0, 20.0, true)
+                srt: Some(SrtItems::ALL),
+                ..range(10.0, 20.0)
             },
             OsdRange {
                 hide: Some(altitude),
-                ..range(30.0, 40.0, true)
+                srt: Some(SrtItems::NONE),
+                ..range(30.0, 40.0)
             },
             OsdRange {
                 hide: Some(gps),
-                ..range(50.0, 60.0, true)
+                srt: Some(latency),
+                ..range(50.0, 60.0)
             },
-            range(70.0, 80.0, true), // follows the OSD options
+            range(70.0, 80.0), // follows the options for the whole video
         ];
-        let hide_of = |plan: &RenderPlan| -> Vec<Option<HideOptions>> {
+        let settings_of = |plan: &RenderPlan| -> Vec<(Option<HideOptions>, Option<SrtItems>)> {
             plan.jobs
                 .iter()
                 .flat_map(|job| &job.windows)
-                .filter(|window| window.osd)
-                .map(|window| window.hide)
+                .filter(|window| {
+                    window.hide.is_some() || window.srt.is_some() || (70.0..80.0).contains(&window.start_secs)
+                })
+                .map(|window| (window.hide, window.srt))
                 .collect()
         };
-        let expected = vec![Some(HideOptions::NOTHING), Some(altitude), Some(gps), None];
+        let expected = vec![
+            (Some(HideOptions::NOTHING), Some(SrtItems::ALL)),
+            (Some(altitude), Some(SrtItems::NONE)),
+            (Some(gps), Some(latency)),
+            (None, None),
+        ];
         for mode in [
             RangeRenderMode::WholeVideo,
             RangeRenderMode::RangesJoined,
             RangeRenderMode::RangesSeparate,
         ] {
             let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, mode);
-            assert_eq!(hide_of(&plan), expected, "{mode:?}");
+            assert_eq!(settings_of(&plan), expected, "{mode:?}");
         }
-        // the gaps never have the OSD, so there is nothing to hide
+        // the parts between the ranges follow the options for the whole video
         let plan = RenderPlan::new(Path::new(OUT), DURATION, &ranges, RangeRenderMode::WholeVideo);
-        assert!(plan.jobs[0].windows.iter().filter(|w| !w.osd).all(|w| w.hide.is_none()));
+        let gaps: Vec<_> = plan.jobs[0]
+            .windows
+            .iter()
+            .filter(|w| ![10.0, 30.0, 50.0, 70.0].contains(&w.start_secs))
+            .collect();
+        assert_eq!(gaps.len(), 5);
+        assert!(gaps.iter().all(|w| w.hide.is_none() && w.srt.is_none()));
     }
 
     #[test]
     fn validation_catches_bad_ranges() {
-        assert!(validate_ranges(&[range(10.0, 20.0, true), range(20.0, 30.0, true)], DURATION).is_ok());
-        assert!(validate_ranges(&[range(20.0, 10.0, true)], DURATION).is_err());
-        assert!(validate_ranges(&[range(10.0, 10.0, true)], DURATION).is_err());
-        assert!(validate_ranges(&[range(200.0, 300.0, true)], DURATION).is_err());
-        let overlap = validate_ranges(&[range(50.0, 80.0, true), range(10.0, 60.0, true)], DURATION).unwrap_err();
+        assert!(validate_ranges(&[range(10.0, 20.0), range(20.0, 30.0)], DURATION).is_ok());
+        assert!(validate_ranges(&[range(20.0, 10.0)], DURATION).is_err());
+        assert!(validate_ranges(&[range(10.0, 10.0)], DURATION).is_err());
+        assert!(validate_ranges(&[range(200.0, 300.0)], DURATION).is_err());
+        let overlap = validate_ranges(&[range(50.0, 80.0), range(10.0, 60.0)], DURATION).unwrap_err();
         assert_eq!(overlap, "Ranges 2 and 1 overlap");
     }
 
