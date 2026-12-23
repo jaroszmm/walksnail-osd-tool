@@ -21,6 +21,13 @@ pub struct OsdFile {
 }
 
 impl OsdFile {
+    /// Index of the OSD frame that is shown at this time of the video (the first frame before the first one starts).
+    pub fn frame_index_at(&self, video_time_secs: f32, speed_factor: f32) -> usize {
+        self.frames
+            .partition_point(|frame| frame.time_millis as f32 / 1000.0 * speed_factor <= video_time_secs)
+            .saturating_sub(1)
+    }
+
     /// The part of the video (start and end in seconds) in which the OSD frame with this index is shown.
     /// `speed_factor` converts the time of the OSD file to the time of the video. The last OSD frame is
     /// shown until the end of the video, which is for example the stats screen after landing.
@@ -110,6 +117,20 @@ mod tests {
         assert_eq!(osd.frame_interval_secs(0, 2.0, 5.0), Some((0.0, 0.032)));
         assert_eq!(osd.frame_interval_secs(1, 2.0, 5.0), Some((0.032, 5.0)));
         assert_eq!(osd.frame_interval_secs(2, 2.0, 5.0), None);
+    }
+
+    #[test]
+    fn frame_index_at_finds_the_frame_that_is_shown() {
+        let path = synthetic_inav_file();
+        let osd = OsdFile::open(path.clone()).unwrap();
+        fs::remove_file(path).ok();
+
+        // frames start at 0 ms and 16 ms, the file is played at double speed: the second starts at 0.032 s
+        assert_eq!(osd.frame_index_at(0.0, 2.0), 0);
+        assert_eq!(osd.frame_index_at(0.031, 2.0), 0);
+        assert_eq!(osd.frame_index_at(0.032, 2.0), 1);
+        assert_eq!(osd.frame_index_at(100.0, 2.0), 1);
+        assert_eq!(osd.frame_index_at(-1.0, 2.0), 0);
     }
 
     #[test]

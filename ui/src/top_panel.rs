@@ -1,6 +1,8 @@
-use egui::{vec2, Align2, Button, Frame, Label, RichText, Sense, Ui, Visuals, Window};
+use std::path::Path;
 
-use super::WalksnailOsdTool;
+use egui::{vec2, Align, Align2, Button, Color32, Frame, Label, Layout, Margin, RichText, Sense, Ui, Visuals, Window};
+
+use super::{util::format_minutes_seconds, WalksnailOsdTool};
 
 impl WalksnailOsdTool {
     pub fn render_top_panel(&mut self, ctx: &egui::Context) {
@@ -9,11 +11,97 @@ impl WalksnailOsdTool {
             ui.horizontal(|ui| {
                 self.import_files(ui, ctx);
                 self.reset_files(ui);
-                ui.add_space(ui.available_width() - 55.0);
-                self.toggle_light_dark_theme(ui, ctx);
-                self.about_window(ui, ctx);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.about_window(ui, ctx);
+                    self.toggle_light_dark_theme(ui, ctx);
+                });
             });
-            ui.add_space(3.0);
+            ui.add_space(4.0);
+            self.file_chips(ui);
+            ui.add_space(4.0);
+        });
+    }
+
+    /// One chip for every input file with the most important info. The details are in the tooltip.
+    fn file_chips(&self, ui: &mut Ui) {
+        let file_name = |path: &Path| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+
+        let video = self
+            .video_file
+            .as_ref()
+            .zip(self.video_info.as_ref())
+            .map(|(path, info)| {
+                (
+                    format!(
+                        "{} · {}x{} · {}",
+                        file_name(path),
+                        info.width,
+                        info.height,
+                        format_minutes_seconds(&info.duration)
+                    ),
+                    format!(
+                        "{}\n{}x{} at {:.2} fps\nBitrate {:.2} Mbps\nDuration {}",
+                        file_name(path),
+                        info.width,
+                        info.height,
+                        info.frame_rate,
+                        info.bitrate as f32 / 1_000_000.0,
+                        format_minutes_seconds(&info.duration)
+                    ),
+                )
+            });
+        let osd = self.osd_file.as_ref().map(|osd| {
+            (
+                format!(
+                    "{} · {} · {} frames",
+                    file_name(&osd.file_path),
+                    osd.fc_firmware,
+                    osd.frame_count
+                ),
+                format!(
+                    "{}\nFlight controller firmware {}\n{} frames\nDuration {}",
+                    file_name(&osd.file_path),
+                    osd.fc_firmware,
+                    osd.frame_count,
+                    format_minutes_seconds(&osd.duration)
+                ),
+            )
+        });
+        let srt = self.srt_file.as_ref().map(|srt| {
+            (
+                format!(
+                    "{} · {}",
+                    file_name(&srt.file_path),
+                    format_minutes_seconds(&srt.duration)
+                ),
+                format!(
+                    "{}\nDuration {}",
+                    file_name(&srt.file_path),
+                    format_minutes_seconds(&srt.duration)
+                ),
+            )
+        });
+        let font = self.font_file.as_ref().map(|font| {
+            (
+                format!("{} · {}", file_name(&font.file_path), font.character_size),
+                format!(
+                    "{}\nFont size {}\n{} characters",
+                    file_name(&font.file_path),
+                    font.character_size,
+                    font.character_count
+                ),
+            )
+        });
+
+        let dark = ui.visuals().dark_mode;
+        ui.horizontal_wrapped(|ui| {
+            for (title, info) in [("Video", video), ("OSD", osd), ("SRT", srt), ("Font", font)] {
+                file_chip(ui, dark, title, info);
+            }
         });
     }
 
@@ -136,5 +224,28 @@ impl WalksnailOsdTool {
                     ui.hyperlink_to("Buy me a coffee", "https://www.buymeacoffee.com/avsaase");
                 });
         }
+    }
+}
+
+/// A rounded label. Green when the file is loaded.
+fn file_chip(ui: &mut Ui, dark: bool, title: &str, info: Option<(String, String)>) {
+    let (fill, text_color) = match (&info, dark) {
+        (Some(_), true) => (Color32::from_rgb(31, 58, 43), Color32::from_rgb(155, 224, 176)),
+        (Some(_), false) => (Color32::from_rgb(214, 240, 224), Color32::from_rgb(25, 95, 55)),
+        (None, true) => (Color32::from_gray(45), Color32::from_gray(150)),
+        (None, false) => (Color32::from_gray(225), Color32::from_gray(110)),
+    };
+    let text = match &info {
+        Some((summary, _)) => format!("{title}: {summary}"),
+        None => format!("{title}: not loaded"),
+    };
+    let response = Frame::none()
+        .fill(fill)
+        .rounding(10.0)
+        .inner_margin(Margin::symmetric(9.0, 3.0))
+        .show(ui, |ui| ui.label(RichText::new(text).size(13.0).color(text_color)))
+        .response;
+    if let Some((_, details)) = info {
+        response.on_hover_text(details);
     }
 }

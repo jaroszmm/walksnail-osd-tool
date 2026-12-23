@@ -5,7 +5,7 @@ use std::{
 };
 
 use backend::{config::AppConfig, ffmpeg::VideoInfo, font::FontFile, osd::OsdFile, srt::SrtFile};
-use egui::{FontFamily, FontId, Margin, RichText, Separator, TextStyle, Ui};
+use egui::{FontFamily, FontId, Frame, Margin, RichText, Separator, TextStyle, Ui};
 use github_release_check::{GitHubReleaseItem, LookupError};
 use semver::Version;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -93,6 +93,25 @@ pub fn separator_with_space(ui: &mut Ui, space: f32) {
         ui.visuals_mut().widgets.noninteractive.bg_stroke.width = 0.5;
         ui.add(Separator::default().spacing(space));
     });
+}
+
+/// A rounded box with a small heading.
+pub fn card<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::group(ui.style())
+        .rounding(8.0)
+        .inner_margin(10.0)
+        .fill(ui.visuals().faint_bg_color)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(title.to_uppercase())
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+            ui.add_space(4.0);
+            add_contents(ui)
+        })
+        .inner
 }
 
 pub fn format_minutes_seconds(duration: &Duration) -> String {

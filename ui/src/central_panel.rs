@@ -2,13 +2,13 @@ use std::time::Instant;
 
 use backend::util::Coordinates;
 use egui::{
-    vec2, Button, CentralPanel, Checkbox, CollapsingHeader, Color32, CursorIcon, Grid, Image, Rect, RichText,
-    ScrollArea, Sense, Slider, Stroke, Ui, Vec2,
+    vec2, Align, Button, CentralPanel, Checkbox, CollapsingHeader, Color32, CursorIcon, Grid, Image, Layout, Rect,
+    RichText, ScrollArea, Sense, Slider, Stroke, Ui, Vec2,
 };
 
 use crate::{
     osd_preview::{calculate_horizontal_offset, calculate_vertical_offset},
-    util::{separator_with_space, tooltip_text},
+    util::{card, separator_with_space, tooltip_text},
     WalksnailOsdTool,
 };
 
@@ -21,19 +21,19 @@ impl WalksnailOsdTool {
                     (ui.available_width() - self.ui_dimensions.options_column1_width - 330.0)
                         .clamp(60.0, self.ui_dimensions.osd_position_sliders_length);
 
-                self.osd_options(ui, ctx);
+                self.preview_and_hide_options(ui, ctx);
+
+                ui.add_space(8.0);
+
+                self.render_ranges_options(ui, ctx);
+
+                ui.add_space(8.0);
+
+                self.osd_position_options(ui, ctx);
 
                 separator_with_space(ui, 10.0);
 
                 self.srt_options(ui, ctx);
-
-                separator_with_space(ui, 10.0);
-
-                self.osd_preview(ui, ctx);
-
-                separator_with_space(ui, 10.0);
-
-                self.render_ranges_options(ui, ctx);
 
                 separator_with_space(ui, 10.0);
 
@@ -42,10 +42,82 @@ impl WalksnailOsdTool {
         });
     }
 
-    fn osd_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// The preview and next to it what is hidden for the whole video. Below each other in a narrow window.
+    fn preview_and_hide_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let total_width = ui.available_width();
+        if total_width < 700.0 {
+            card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
+            ui.add_space(8.0);
+            card(ui, "Whole video", |ui| self.hide_options(ui, ctx));
+            return;
+        }
+
+        let right_width = (total_width * 0.34).clamp(310.0, 440.0);
+        let left_width = total_width - right_width - ui.spacing().item_spacing.x;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(left_width, 1.0), Layout::top_down(Align::Min), |ui| {
+                card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
+            });
+            ui.allocate_ui_with_layout(vec2(right_width, 1.0), Layout::top_down(Align::Min), |ui| {
+                card(ui, "Whole video", |ui| self.hide_options(ui, ctx));
+            });
+        });
+    }
+
+    /// What is hidden in the whole video. The ranges can override this.
+    fn hide_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut changed = false;
 
-        CollapsingHeader::new(RichText::new("OSD Options").heading())
+        Grid::new("hide_options").min_col_width(135.0).show(ui, |ui| {
+                        ui.label("FAA mode").on_hover_text(tooltip_text(
+                            "Ticks all the hide options below. During the flight the GPS coordinates, the altitude and the distance to home are not rendered. On the stats screen the max altitude and the max distance from home are replaced with FCKFAA.",
+                        ));
+                        let mut faa_mode = self.osd_options.faa_mode();
+                        if ui.add(Checkbox::without_text(&mut faa_mode)).changed() {
+                            self.osd_options.set_faa_mode(faa_mode);
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Hide GPS").on_hover_text(tooltip_text(
+                            "Automatically detect the GPS latitude and longitude during the flight and do not render them. Supported for INAV, ArduPilot and Betaflight OSD files.",
+                        ));
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_gps, "Flight").changed();
+                        });
+                        ui.end_row();
+
+                        ui.label("Hide altitude").on_hover_text(tooltip_text(
+                            "Flight: do not render the altitude during the flight. Stats: replace the max altitude on the stats screen with FCKFAA (INAV and Betaflight).",
+                        ));
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_altitude, "Flight").changed();
+                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_altitude, "Stats").changed();
+                        });
+                        ui.end_row();
+
+                        ui.label("Hide home distance").on_hover_text(tooltip_text(
+                            "Flight: do not render the distance to home during the flight. Stats: replace the max distance from home on the stats screen with FCKFAA (INAV and Betaflight).",
+                        ));
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_home_distance, "Flight").changed();
+                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_home_distance, "Stats").changed();
+                        });
+                        ui.end_row();
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Ranges in the timeline below can use other settings.").weak());
+
+        if changed {
+            self.update_osd_preview(ctx);
+            self.config_changed = Some(Instant::now());
+        }
+    }
+
+    fn osd_position_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let mut changed = false;
+
+        CollapsingHeader::new(RichText::new("OSD Position and Mask").heading())
             .default_open(true)
             .show_unindented(ui, |ui| {
                 Grid::new("osd_options")
@@ -142,41 +214,6 @@ impl WalksnailOsdTool {
                         });
                         ui.end_row();
 
-                        ui.label("FAA mode").on_hover_text(tooltip_text(
-                            "Ticks all the hide options below. During the flight the GPS coordinates, the altitude and the distance to home are not rendered. On the stats screen the max altitude and the max distance from home are replaced with FCKFAA.",
-                        ));
-                        let mut faa_mode = self.osd_options.faa_mode();
-                        if ui.add(Checkbox::without_text(&mut faa_mode)).changed() {
-                            self.osd_options.set_faa_mode(faa_mode);
-                            changed = true;
-                        }
-                        ui.end_row();
-
-                        ui.label("Hide GPS").on_hover_text(tooltip_text(
-                            "Automatically detect the GPS latitude and longitude during the flight and do not render them. Supported for INAV, ArduPilot and Betaflight OSD files.",
-                        ));
-                        ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_gps, "Flight").changed();
-                        });
-                        ui.end_row();
-
-                        ui.label("Hide altitude").on_hover_text(tooltip_text(
-                            "Flight: do not render the altitude during the flight. Stats: replace the max altitude on the stats screen with FCKFAA (INAV and Betaflight).",
-                        ));
-                        ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_altitude, "Flight").changed();
-                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_altitude, "Stats").changed();
-                        });
-                        ui.end_row();
-
-                        ui.label("Hide home distance").on_hover_text(tooltip_text(
-                            "Flight: do not render the distance to home during the flight. Stats: replace the max distance from home on the stats screen with FCKFAA (INAV and Betaflight).",
-                        ));
-                        ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_home_distance, "Flight").changed();
-                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_home_distance, "Stats").changed();
-                        });
-                        ui.end_row();
                     });
             });
 
@@ -269,32 +306,33 @@ impl WalksnailOsdTool {
     }
 
     fn osd_preview(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        CollapsingHeader::new(RichText::new("Preview").heading())
-            .default_open(true)
-            .show_unindented(ui, |ui| {
-                if let (Some(handle), Some(video_info)) = (&self.osd_preview.texture_handle, &self.video_info) {
-                    let aspect_ratio = video_info.width as f32 / video_info.height as f32;
-                    // The preview fits in the part of the panel that is visible and takes at most 40% of the
-                    // window height. That keeps it from becoming huge in a large window and from being cut
-                    // off in a small one.
-                    let visible_width = (ui.clip_rect().right() - ui.cursor().left()).max(100.0);
-                    let max_height = ctx.screen_rect().height() * 0.4;
-                    let largest_width = visible_width
-                        .min(max_height * aspect_ratio)
-                        .min(video_info.width as f32);
-                    let preview_width = (largest_width * self.osd_preview.size_percent / 100.0).max(100.0);
-                    let preview_height = preview_width / aspect_ratio;
-                    let image = Image::new(handle).fit_to_exact_size(Vec2::new(preview_width, preview_height));
-                    let rect = ui.add(image.bg_fill(Color32::LIGHT_GRAY)).rect;
+        if let (Some(handle), Some(video_info)) = (&self.osd_preview.texture_handle, &self.video_info) {
+            let aspect_ratio = video_info.width as f32 / video_info.height as f32;
+            // The preview fits in the part of the panel that is visible and takes at most 40% of the
+            // window height. That keeps it from becoming huge in a large window and from being cut
+            // off in a small one.
+            let visible_width = ui
+                .available_width()
+                .min((ui.clip_rect().right() - ui.cursor().left()).max(100.0));
+            let max_height = ctx.screen_rect().height() * 0.4;
+            let largest_width = visible_width
+                .min(max_height * aspect_ratio)
+                .min(video_info.width as f32);
+            let preview_width = (largest_width * self.osd_preview.size_percent / 100.0).max(100.0);
+            let preview_height = preview_width / aspect_ratio;
+            let image = Image::new(handle).fit_to_exact_size(Vec2::new(preview_width, preview_height));
+            let rect = ui.add(image.bg_fill(Color32::LIGHT_GRAY)).rect;
 
-                    if self.osd_preview.mask_edit_mode_enabled {
-                        self.draw_grid(ui, ctx, rect);
-                    }
+            if self.osd_preview.mask_edit_mode_enabled {
+                self.draw_grid(ui, ctx, rect);
+            }
 
-                    ui.horizontal(|ui| {
-                        ui.label("Preview frame").on_hover_text(tooltip_text(
-                            "The selected frame is also used for centering the OSD under OSD Options.",
+            ui.horizontal(|ui| {
+                        self.preview_step_buttons(ui, ctx);
+                        ui.label("Frame").on_hover_text(tooltip_text(
+                            "The selected frame is also used for centering the OSD. Arrow keys: 1 frame, Shift 10 frames, Ctrl 100 frames, Home and End first and last.",
                         ));
+                        ui.spacing_mut().slider_width = (ui.available_width() - 90.0).clamp(100.0, 700.0);
                         let preview_frame_slider = ui.add(
                             Slider::new(
                                 &mut self.osd_preview.preview_frame,
@@ -305,17 +343,19 @@ impl WalksnailOsdTool {
                         if preview_frame_slider.changed() {
                             self.update_osd_preview(ctx);
                         }
-
-                        ui.add_space(12.0);
-                        ui.label("Size");
-                        ui.add(
-                            Slider::new(&mut self.osd_preview.size_percent, 30.0..=100.0)
-                                .suffix("%")
-                                .fixed_decimals(0),
-                        );
                     });
 
-                    ui.horizontal(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("Size");
+                ui.spacing_mut().slider_width = 120.0;
+                ui.add(
+                    Slider::new(&mut self.osd_preview.size_percent, 30.0..=100.0)
+                        .suffix("%")
+                        .fixed_decimals(0),
+                );
+            });
+
+            ui.horizontal(|ui| {
                         if ui
                             .button("Save frame as image")
                             .on_hover_text(tooltip_text(
@@ -329,11 +369,43 @@ impl WalksnailOsdTool {
                             ui.label(message);
                         }
                     });
-                    if let Some(note) = self.preview_note() {
-                        ui.label(note);
-                    }
-                }
-            });
+            if let Some(note) = self.preview_note() {
+                ui.label(note);
+            }
+        }
+    }
+
+    /// Buttons that step the preview by one frame. Holding a button repeats.
+    fn preview_step_buttons(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let left = ui.add(Button::new("◀")).on_hover_text("Previous frame");
+        let right = ui.add(Button::new("▶")).on_hover_text("Next frame");
+        let direction = if left.is_pointer_button_down_on() {
+            -1
+        } else if right.is_pointer_button_down_on() {
+            1
+        } else {
+            0
+        };
+
+        if direction == 0 {
+            self.osd_preview.held = None;
+            return;
+        }
+        let now = ctx.input(|input| input.time);
+        match self.osd_preview.held {
+            // Step right away when the button is pressed
+            None => {
+                self.osd_preview.held = Some((now, now));
+                self.step_preview_frame(direction, ctx);
+            }
+            // After holding for a while keep stepping
+            Some((pressed, last_step)) if now - pressed > 0.4 && now - last_step > 0.04 => {
+                self.osd_preview.held = Some((pressed, now));
+                self.step_preview_frame(direction, ctx);
+            }
+            Some(_) => {}
+        }
+        ctx.request_repaint();
     }
 
     fn draw_grid(&mut self, ui: &mut Ui, ctx: &egui::Context, image_rect: Rect) {

@@ -123,12 +123,11 @@ pub struct OsdPreview {
     pub size_percent: f32,
     /// Result of the last "Save frame as image"
     pub status_message: Option<String>,
+    /// While a step button is held: when it was pressed and when it last stepped (seconds)
+    pub held: Option<(f64, f64)>,
 }
 
 pub struct UiDimensions {
-    pub file_info_column1_width: f32,
-    pub file_info_column2_width: f32,
-    pub file_info_row_height: f32,
     pub options_column1_width: f32,
     pub osd_position_sliders_length: f32,
 }
@@ -136,9 +135,6 @@ pub struct UiDimensions {
 impl Default for UiDimensions {
     fn default() -> Self {
         Self {
-            file_info_row_height: 17.0,
-            file_info_column1_width: 100.0,
-            file_info_column2_width: 135.0,
             options_column1_width: 180.0,
             osd_position_sliders_length: 200.0,
         }
@@ -182,11 +178,11 @@ impl eframe::App for WalksnailOsdTool {
         self.receive_ffmpeg_message();
         self.poll_update_check();
 
+        self.handle_preview_keys(ctx);
+
         self.render_top_panel(ctx);
 
         self.render_bottom_panel(ctx);
-
-        self.render_sidepanel(ctx);
 
         self.render_central_panel(ctx);
 
@@ -244,6 +240,56 @@ impl WalksnailOsdTool {
             ))
         } else {
             None
+        }
+    }
+
+    /// Select another frame in the preview, limited to the frames of the OSD file.
+    pub fn set_preview_frame(&mut self, frame: u32, ctx: &egui::Context) {
+        let Some(osd_file) = &self.osd_file else {
+            return;
+        };
+        let frame = frame.clamp(1, osd_file.frame_count.max(1));
+        if frame != self.osd_preview.preview_frame {
+            self.osd_preview.preview_frame = frame;
+            self.update_osd_preview(ctx);
+        }
+    }
+
+    pub fn step_preview_frame(&mut self, delta: i64, ctx: &egui::Context) {
+        let target = (self.osd_preview.preview_frame as i64 + delta).clamp(1, u32::MAX as i64);
+        self.set_preview_frame(target as u32, ctx);
+    }
+
+    /// Arrow keys move the preview: 1 frame, Shift 10 frames, Ctrl 100 frames. Home and End go to the first
+    /// and last frame. Not while typing in a field.
+    fn handle_preview_keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+
+        if self.osd_file.is_none() || ctx.wants_keyboard_input() {
+            return;
+        }
+        let (step, first, last) = ctx.input_mut(|input| {
+            let mut step = 0i64;
+            for (modifiers, amount) in [(Modifiers::NONE, 1), (Modifiers::SHIFT, 10), (Modifiers::COMMAND, 100)] {
+                if input.consume_key(modifiers, Key::ArrowRight) {
+                    step += amount;
+                }
+                if input.consume_key(modifiers, Key::ArrowLeft) {
+                    step -= amount;
+                }
+            }
+            (
+                step,
+                input.consume_key(Modifiers::NONE, Key::Home),
+                input.consume_key(Modifiers::NONE, Key::End),
+            )
+        });
+        if first {
+            self.set_preview_frame(1, ctx);
+        } else if last {
+            self.set_preview_frame(u32::MAX, ctx);
+        } else if step != 0 {
+            self.step_preview_frame(step, ctx);
         }
     }
 

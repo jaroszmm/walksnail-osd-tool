@@ -3,10 +3,11 @@ use backend::{
     osd::{HideOptions, OsdOptions},
     srt::{SrtItems, SrtOptions},
 };
-use egui::{CollapsingHeader, Color32, DragValue, RichText, TextEdit, Ui};
+use egui::{Color32, DragValue, RichText, TextEdit, Ui};
 
 use crate::{
-    util::{get_output_video_path, tooltip_text},
+    timeline::{legend, timeline},
+    util::{card, get_output_video_path, tooltip_text},
     WalksnailOsdTool,
 };
 
@@ -279,9 +280,9 @@ impl WalksnailOsdTool {
 
     pub fn render_ranges_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut changed = false;
-        CollapsingHeader::new(RichText::new("Render Ranges").heading())
-            .default_open(false)
-            .show_unindented(ui, |ui| {
+        let mut seek_to = None;
+        card(ui, "Timeline and render ranges", |ui| {
+            {
                 let (Some(video_info), Some(_)) = (&self.video_info, &self.osd_file) else {
                     ui.label("Load the video and OSD file to select ranges.");
                     return;
@@ -295,6 +296,21 @@ impl WalksnailOsdTool {
                 let output_path = self.video_file.as_ref().map(|path| get_output_video_path(path));
 
                 let render_ranges = &mut self.render_ranges;
+
+                // The video with the ranges on it. Clicking it moves the preview, dragging an edge changes a range.
+                let outside_ranges_rendered =
+                    render_ranges.ranges.is_empty() || render_ranges.mode == RangeRenderMode::WholeVideo;
+                let timeline_output = timeline(
+                    ui,
+                    &mut render_ranges.ranges,
+                    duration,
+                    preview_interval.map(|(start, _)| start),
+                    outside_ranges_rendered,
+                );
+                changed |= timeline_output.ranges_changed;
+                seek_to = timeline_output.seek_to_secs;
+                legend(ui);
+                ui.add_space(4.0);
 
                 if render_ranges.ranges.is_empty() {
                     ui.label("No ranges: the whole video is rendered with the OSD.");
@@ -515,12 +531,25 @@ impl WalksnailOsdTool {
                         }
                     }
                 }
-            });
+            }
+        });
 
-        // The preview shows what is rendered in the range of the previewed frame
-        if changed {
+        if let Some(video_secs) = seek_to {
+            // Move the preview to the clicked time. This also updates the preview.
+            self.seek_preview_to(video_secs, ctx);
+        } else if changed {
+            // The preview shows what is rendered in the range of the previewed frame
             self.update_osd_preview(ctx);
         }
+    }
+
+    /// Select the preview frame that is shown at this time of the video.
+    fn seek_preview_to(&mut self, video_secs: f32, ctx: &egui::Context) {
+        let Some(osd_file) = &self.osd_file else {
+            return;
+        };
+        let index = osd_file.frame_index_at(video_secs, self.osd_speed_factor());
+        self.set_preview_frame(index as u32 + 1, ctx);
     }
 }
 

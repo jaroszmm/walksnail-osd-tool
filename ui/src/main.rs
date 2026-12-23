@@ -18,7 +18,7 @@ mod central_panel;
 mod osd_preview;
 mod render_ranges;
 mod render_status;
-mod side_panel;
+mod timeline;
 mod top_panel;
 mod util;
 
