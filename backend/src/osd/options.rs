@@ -33,6 +33,29 @@ pub struct OsdOptions {
     /// Do not render the flight controller OSD at all. The SRT data is not affected.
     #[serde(default)]
     pub no_osd: bool,
+    /// Drawn in place of hidden stats values, and of GPS coordinates with `gps_show_text`.
+    #[serde(default = "default_replacement_text")]
+    #[derivative(Default(value = "default_replacement_text()"))]
+    pub replacement_text: String,
+    /// Draw `replacement_text` where hidden GPS coordinates were, instead of leaving them blank.
+    #[serde(default)]
+    pub gps_show_text: bool,
+}
+
+/// Longest replacement text, about the width of a GPS coordinate.
+pub const MAX_REPLACEMENT_TEXT_LENGTH: usize = 10;
+
+fn default_replacement_text() -> String {
+    "FCKFAA".to_string()
+}
+
+/// Keep only what the OSD fonts can draw. Their other character slots hold icons.
+pub fn sanitize_replacement_text(text: &str) -> String {
+    text.chars()
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || " .,-_:/!#+=()".contains(*c))
+        .take(MAX_REPLACEMENT_TEXT_LENGTH)
+        .collect()
 }
 
 /// What is hidden in the OSD. Every range of a render can have its own.
@@ -178,6 +201,14 @@ mod tests {
 
         options.no_osd = false;
         assert!(options.faa_mode());
+    }
+
+    #[test]
+    fn replacement_text_is_limited_to_what_the_font_can_draw() {
+        assert_eq!(OsdOptions::default().replacement_text, "FCKFAA");
+        assert_eq!(sanitize_replacement_text("Marcin fpv"), "MARCIN FPV");
+        assert_eq!(sanitize_replacement_text("a\"b$c'd?e\u{105}f"), "ABCDEF");
+        assert_eq!(sanitize_replacement_text("123456789012"), "1234567890");
     }
 
     #[test]

@@ -24,12 +24,13 @@ pub fn overlay_osd(image: &mut RgbaImage, osd_frame: &osd::Frame, font: &font::F
     // TODO: check if this can be run in parallel
     let osd_character_size = get_character_size(image.height());
     let masks = &osd_frame.auto_masks;
-    // The glyphs of the frame that are not hidden, followed by the text that replaces hidden stats values
+    // The glyphs of the frame that are not hidden, followed by the text that replaces hidden values
     let visible_glyphs = osd_frame
         .glyphs
         .iter()
         .filter(|glyph| !masks.is_hidden(&glyph.grid_position, osd_options));
-    for character in visible_glyphs.chain(masks.replacements(osd_options)) {
+    let replacements = masks.replacements(osd_options);
+    for character in visible_glyphs.chain(&replacements) {
         if character.index == 0 || osd_options.get_mask(&character.grid_position) {
             continue;
         }

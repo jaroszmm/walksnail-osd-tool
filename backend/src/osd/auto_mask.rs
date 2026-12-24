@@ -18,19 +18,16 @@ use super::{
     fc_firmware::FcFirmware,
     frame::{GRID_HEIGHT, GRID_WIDTH},
     glyph::{Glyph, GridPosition},
-    options::OsdOptions,
+    options::{sanitize_replacement_text, OsdOptions},
 };
 
-/// Text that is drawn instead of a value that is hidden on the stats screen.
-pub const STATS_REPLACEMENT_TEXT: &str = "FCKFAA";
-
-/// A value on the stats screen that is replaced by [`STATS_REPLACEMENT_TEXT`]. The label stays.
+/// A value on the stats screen that is replaced by the text of the user. The label stays.
 #[derive(Debug, Default, Clone)]
 pub struct StatsValue {
     /// The cells of the original value.
     pub hidden: HashSet<GridPosition>,
-    /// The glyphs of the replacement text, starting at the first cell of the original value.
-    pub replacement: Vec<Glyph>,
+    /// The first cell of each original value, where the replacement text starts.
+    pub starts: Vec<GridPosition>,
 }
 
 /// Everything that can be hidden in one OSD frame.
@@ -38,6 +35,8 @@ pub struct StatsValue {
 pub struct AutoMasks {
     /// GPS coordinates in the flight OSD.
     pub gps: HashSet<GridPosition>,
+    /// The symbol cell of each GPS coordinate (latitude and longitude).
+    pub gps_starts: Vec<GridPosition>,
     /// Altitude in the flight OSD.
     pub altitude: HashSet<GridPosition>,
     /// Distance to home in the flight OSD.
@@ -66,13 +65,29 @@ impl AutoMasks {
             || (options.stats_mask_home_distance && self.stats_home_distance.hidden.contains(position))
     }
 
-    /// The glyphs to draw in place of the hidden stats values with the selected options.
-    pub fn replacements<'a>(&'a self, options: &OsdOptions) -> impl Iterator<Item = &'a Glyph> {
-        let altitude = options.stats_mask_altitude.then_some(&self.stats_altitude.replacement);
+    /// The glyphs of the text to draw in place of hidden values with the selected options.
+    pub fn replacements(&self, options: &OsdOptions) -> Vec<Glyph> {
+        let text = sanitize_replacement_text(&options.replacement_text);
+        let gps = (options.auto_mask_gps && options.gps_show_text).then_some(&self.gps_starts);
+        let altitude = options.stats_mask_altitude.then_some(&self.stats_altitude.starts);
         let home_distance = options
             .stats_mask_home_distance
-            .then_some(&self.stats_home_distance.replacement);
-        altitude.into_iter().chain(home_distance).flatten()
+            .then_some(&self.stats_home_distance.starts);
+
+        let mut glyphs = Vec::new();
+        for start in gps.into_iter().chain(altitude).chain(home_distance).flatten() {
+            for (i, byte) in text.bytes().enumerate() {
+                let x = start.x as i32 + i as i32;
+                if x >= GRID_WIDTH as i32 {
+                    break;
+                }
+                glyphs.push(Glyph {
+                    index: byte as u16,
+                    grid_position: pos(x, start.y as usize),
+                });
+            }
+        }
+        glyphs
     }
 }
 
@@ -327,16 +342,7 @@ fn find_stats_value(grid: &Grid, labels: &[&str]) -> StatsValue {
                 value.hidden.insert(pos(x, y));
             }
         }
-        for (i, byte) in STATS_REPLACEMENT_TEXT.bytes().enumerate() {
-            let x = first + i as i32;
-            if x >= GRID_WIDTH as i32 {
-                break;
-            }
-            value.replacement.push(Glyph {
-                index: byte as u16,
-                grid_position: pos(x, y),
-            });
-        }
+        value.starts.push(pos(first, y));
     }
     value
 }
@@ -354,6 +360,7 @@ pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
         let index = glyph.index;
         if set.lat.contains(&index) || set.lon.contains(&index) {
             mask_coordinate(set, &grid, x, y, &mut masks.gps);
+            masks.gps_starts.push(glyph.grid_position.clone());
         } else if !set.altitude_prefix.is_empty() {
             if set.altitude_prefix.contains(&index) {
                 mask_altitude_by_prefix(set, &grid, x, y, &mut masks.altitude);
@@ -572,7 +579,17 @@ mod tests {
     }
 
     fn replacement_text(value: &StatsValue) -> String {
-        value.replacement.iter().map(|g| g.index as u8 as char).collect()
+        let masks = AutoMasks {
+            stats_altitude: value.clone(),
+            ..Default::default()
+        };
+        let mut options = OsdOptions::default();
+        options.stats_mask_altitude = true;
+        masks
+            .replacements(&options)
+            .iter()
+            .map(|g| g.index as u8 as char)
+            .collect()
     }
 
     #[test]
@@ -600,8 +617,8 @@ mod tests {
             assert_eq!(value.hidden.len(), 3, "row {altitude_row}: {:?}", value.hidden);
             assert!(masked(&value.hidden, altitude_row, 34..37));
             assert_eq!(replacement_text(value), "FCKFAA");
-            assert_eq!(value.replacement[0].grid_position, at(34, altitude_row));
-            assert_eq!(value.replacement[5].grid_position, at(39, altitude_row));
+            assert_eq!(value.starts, vec![at(34, altitude_row)]);
+
             assert!(m.altitude.is_empty(), "not part of the live altitude");
             assert!(m.stats_home_distance.hidden.is_empty());
         }
@@ -664,6 +681,27 @@ mod tests {
     }
 
     #[test]
+    fn custom_text_replaces_gps_coordinates_only_when_selected() {
+        let mut cells = vec![Some(0x03)];
+        cells.extend(s("52.1234567"));
+        let m = detect(&row(2, 4, &cells), &FcFirmware::Inav);
+        let mut options = OsdOptions::default();
+        options.replacement_text = "my text".to_string();
+
+        options.auto_mask_gps = true;
+        assert!(m.replacements(&options).is_empty(), "blank unless selected");
+        options.gps_show_text = true;
+        let glyphs = m.replacements(&options);
+        assert_eq!(
+            glyphs.iter().map(|g| g.index as u8 as char).collect::<String>(),
+            "MY TEXT"
+        );
+        assert_eq!(glyphs[0].grid_position, at(4, 2), "starts where the symbol was");
+        options.auto_mask_gps = false;
+        assert!(m.replacements(&options).is_empty(), "nothing when GPS is shown");
+    }
+
+    #[test]
     fn betaflight_stats_rows_replaced() {
         let mut glyphs = stats_row(3, "MAX ALTITUDE", 8, 26, &s("69.0"));
         glyphs.extend(row(3, 32, &[Some(0x0C)])); // SYM_M right after "69.0" (x=28..31)
@@ -696,19 +734,19 @@ mod tests {
 
         let mut options = OsdOptions::default();
         assert!(!m.is_hidden(&at(5, 2), &options), "nothing is hidden by default");
-        assert_eq!(m.replacements(&options).count(), 0);
+        assert_eq!(m.replacements(&options).len(), 0);
 
         options.set_faa_mode(true);
         assert!(m.is_hidden(&at(5, 2), &options));
         assert!(m.is_hidden(&at(34, 6), &options));
         assert!(!m.is_hidden(&at(6, 6), &options), "the label is never hidden");
-        assert_eq!(m.replacements(&options).count(), 6);
+        assert_eq!(m.replacements(&options).len(), 6);
 
         options.auto_mask_gps = false;
         options.stats_mask_altitude = false;
         assert!(!m.is_hidden(&at(5, 2), &options));
         assert!(!m.is_hidden(&at(34, 6), &options));
-        assert_eq!(m.replacements(&options).count(), 0);
+        assert_eq!(m.replacements(&options).len(), 0);
     }
 
     #[test]

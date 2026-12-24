@@ -1,9 +1,12 @@
 use std::time::Instant;
 
-use backend::util::Coordinates;
+use backend::{
+    osd::{sanitize_replacement_text, MAX_REPLACEMENT_TEXT_LENGTH},
+    util::Coordinates,
+};
 use egui::{
-    vec2, Align, Button, CentralPanel, Color32, CursorIcon, Grid, Image, Layout, Rect, RichText,
-    ScrollArea, Sense, Slider, Stroke, Ui, Vec2,
+    vec2, Align, Button, CentralPanel, Color32, CursorIcon, Grid, Image, Layout, Rect, RichText, ScrollArea, Sense,
+    Slider, Stroke, TextEdit, Ui, Vec2,
 };
 
 use crate::{
@@ -105,7 +108,7 @@ impl WalksnailOsdTool {
         Grid::new("hide_options").min_col_width(135.0).show(ui, |ui| {
                         let osd_on = !self.osd_options.no_osd;
                         ui.label("FAA mode").on_hover_text(tooltip_text(
-                            "Ticks all the hide options below. During the flight the GPS coordinates, the altitude and the distance to home are not rendered. On the stats screen the max altitude and the max distance from home are replaced with FCKFAA.",
+                            "Ticks all the hide options below. During the flight the GPS coordinates, the altitude and the distance to home are not rendered. On the stats screen the max altitude and the max distance from home are replaced with the replacement text.",
                         ));
                         let mut faa_mode = self.osd_options.faa_mode();
                         ui.horizontal(|ui| {
@@ -132,7 +135,7 @@ impl WalksnailOsdTool {
                         ui.end_row();
 
                         ui.label("Hide altitude").on_hover_text(tooltip_text(
-                            "Flight: do not render the altitude during the flight. Stats: replace the max altitude on the stats screen with FCKFAA (INAV and Betaflight).",
+                            "Flight: do not render the altitude during the flight. Stats: replace the max altitude on the stats screen with the replacement text (INAV and Betaflight).",
                         ));
                         ui.horizontal(|ui| {
                             changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.auto_mask_altitude, "Flight")).changed();
@@ -141,12 +144,33 @@ impl WalksnailOsdTool {
                         ui.end_row();
 
                         ui.label("Hide home distance").on_hover_text(tooltip_text(
-                            "Flight: do not render the distance to home during the flight. Stats: replace the max distance from home on the stats screen with FCKFAA (INAV and Betaflight).",
+                            "Flight: do not render the distance to home during the flight. Stats: replace the max distance from home on the stats screen with the replacement text (INAV and Betaflight).",
                         ));
                         ui.horizontal(|ui| {
                             changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.auto_mask_home_distance, "Flight")).changed();
                             changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.stats_mask_home_distance, "Stats")).changed();
                         });
+                        ui.end_row();
+
+                        ui.label("Replacement text").on_hover_text(tooltip_text(
+                            "Drawn in place of hidden stats values, and in place of the GPS coordinates when selected below. Capital letters, digits, spaces and . , - _ : / ! # + = ( ) with at most 10 characters. Also used in ranges.",
+                        ));
+                        let response = ui.add(
+                            TextEdit::singleline(&mut self.osd_options.replacement_text)
+                                .char_limit(MAX_REPLACEMENT_TEXT_LENGTH)
+                                .desired_width(120.0),
+                        );
+                        if response.changed() {
+                            self.osd_options.replacement_text =
+                                sanitize_replacement_text(&self.osd_options.replacement_text);
+                            changed = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("Text instead of GPS").on_hover_text(tooltip_text(
+                            "Draw the replacement text where the GPS latitude and longitude were, wherever GPS is hidden. Off leaves the space blank.",
+                        ));
+                        changed |= ui.add(toggle(&mut self.osd_options.gps_show_text, "Flight")).changed();
                         ui.end_row();
         });
         ui.add_space(4.0);
