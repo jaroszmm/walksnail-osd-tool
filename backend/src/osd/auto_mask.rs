@@ -35,7 +35,7 @@ pub struct StatsValue {
 pub struct AutoMasks {
     /// GPS coordinates in the flight OSD.
     pub gps: HashSet<GridPosition>,
-    /// The symbol cell of each GPS coordinate (latitude and longitude).
+    /// The symbol cell of each latitude, where the replacement text can be drawn.
     pub gps_starts: Vec<GridPosition>,
     /// Altitude in the flight OSD.
     pub altitude: HashSet<GridPosition>,
@@ -360,7 +360,10 @@ pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
         let index = glyph.index;
         if set.lat.contains(&index) || set.lon.contains(&index) {
             mask_coordinate(set, &grid, x, y, &mut masks.gps);
-            masks.gps_starts.push(glyph.grid_position.clone());
+            // The text is shown once, so only the latitude gets it and the longitude stays blank
+            if set.lat.contains(&index) {
+                masks.gps_starts.push(glyph.grid_position);
+            }
         } else if !set.altitude_prefix.is_empty() {
             if set.altitude_prefix.contains(&index) {
                 mask_altitude_by_prefix(set, &grid, x, y, &mut masks.altitude);
@@ -583,8 +586,10 @@ mod tests {
             stats_altitude: value.clone(),
             ..Default::default()
         };
-        let mut options = OsdOptions::default();
-        options.stats_mask_altitude = true;
+        let options = OsdOptions {
+            stats_mask_altitude: true,
+            ..Default::default()
+        };
         masks
             .replacements(&options)
             .iter()
@@ -680,6 +685,27 @@ mod tests {
         assert_eq!(replacement_text(&m.stats_home_distance), "FCKFAA");
     }
 
+    #[test]
+    fn gps_text_is_drawn_once_on_the_latitude_row() {
+        let mut lat = vec![Some(0x03)];
+        lat.extend(s("52.1234567"));
+        let mut lon = vec![Some(0x04)];
+        lon.extend(s("18.1234567"));
+        let mut glyphs = row(2, 4, &lat);
+        glyphs.extend(row(3, 4, &lon));
+        let m = detect(&glyphs, &FcFirmware::Inav);
+        let options = OsdOptions {
+            auto_mask_gps: true,
+            gps_show_text: true,
+            ..Default::default()
+        };
+
+        assert!(masked(&m.gps, 3, 4..15), "longitude is still hidden");
+        assert!(m.replacements(&options).iter().all(|g| g.grid_position.y == 2));
+        assert_eq!(m.replacements(&options).len(), 6);
+    }
+
+    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn custom_text_replaces_gps_coordinates_only_when_selected() {
         let mut cells = vec![Some(0x03)];

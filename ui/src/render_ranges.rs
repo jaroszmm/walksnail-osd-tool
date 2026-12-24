@@ -194,6 +194,10 @@ impl WalksnailOsdTool {
 
     /// Start and end (in seconds) of the part of the video in which the frame selected in the preview is shown.
     pub fn preview_video_interval(&self) -> Option<(f32, f32)> {
+        // A typed time is one exact moment
+        if let Some(secs) = self.typed_preview_secs() {
+            return Some((secs, secs));
+        }
         let osd_file = self.osd_file.as_ref()?;
         let video_info = self.video_info.as_ref()?;
         osd_file.frame_interval_secs(
@@ -203,9 +207,38 @@ impl WalksnailOsdTool {
         )
     }
 
+    /// The time typed under the preview, if the preview still shows the OSD of that moment.
+    fn typed_preview_secs(&self) -> Option<f32> {
+        let secs = self.osd_preview.typed_secs?;
+        let frame_rate = self.video_info.as_ref()?.frame_rate;
+        let index = self
+            .osd_file
+            .as_ref()?
+            .frame_index_at(secs + 0.5 / frame_rate, self.osd_speed_factor());
+        (index as u32 + 1 == self.osd_preview.preview_frame).then_some(secs)
+    }
+
+    /// Show the video at exactly this time in the preview.
+    pub fn go_to_video_time(&mut self, secs: f32, ctx: &egui::Context) {
+        let (Some(osd_file), Some(video_info)) = (&self.osd_file, &self.video_info) else {
+            return;
+        };
+        let frame_time = 1.0 / video_info.frame_rate;
+        let last = (video_info.duration.as_secs_f32() - frame_time).max(0.0);
+        let secs = secs.clamp(0.0, last);
+        let index = osd_file.frame_index_at(secs + 0.5 * frame_time, self.osd_speed_factor());
+        self.osd_preview.preview_frame = index as u32 + 1;
+        self.osd_preview.typed_secs = Some(secs);
+        self.update_osd_preview(ctx);
+    }
+
     /// Time in the video that represents the frame selected in the preview: the middle of the part in
     /// which it is shown, so it does not depend on exactly where a range starts or stops.
     fn preview_video_time(&self) -> Option<f32> {
+        if let (Some(secs), Some(video_info)) = (self.typed_preview_secs(), &self.video_info) {
+            // The middle of the video frame that starts at this time
+            return Some(secs + 0.5 / video_info.frame_rate);
+        }
         let (start, end) = self.preview_video_interval()?;
         Some((start + end) / 2.0)
     }
@@ -262,6 +295,18 @@ impl WalksnailOsdTool {
         }
     }
 
+    /// The time of the previewed frame as text. A typed time keeps its decimals.
+    pub fn preview_time_text(&self, secs: f32) -> String {
+        let with_hours = self.video_info.as_ref().is_some_and(|v| v.duration.as_secs() >= 3600);
+        let fraction = secs - secs.floor();
+        if self.typed_preview_secs().is_none() || fraction < 0.005 {
+            return format_time(secs, with_hours);
+        }
+        let decimals = format!("{:.2}", fraction.min(0.99));
+        let decimals = decimals.trim_start_matches('0').trim_end_matches('0');
+        format!("{}{decimals}", format_time(secs.floor(), with_hours))
+    }
+
     /// Short text under the preview: where the previewed frame is in the video and which range it is in.
     pub fn preview_note(&self) -> Option<String> {
         let (start, _) = self.preview_video_interval()?;
@@ -270,7 +315,7 @@ impl WalksnailOsdTool {
         let position = format!(
             "Preview frame {} is at {} (video frame {}).",
             self.osd_preview.preview_frame,
-            format_time(start, video_info.duration.as_secs_f32() >= 3600.0),
+            self.preview_time_text(start),
             (start * video_info.frame_rate).round() as u32
         );
         if !self.preview_follows_ranges() {

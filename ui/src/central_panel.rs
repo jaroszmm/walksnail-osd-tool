@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use backend::{
+    ffmpeg::parse_time,
     osd::{sanitize_replacement_text, MAX_REPLACEMENT_TEXT_LENGTH},
     util::Coordinates,
 };
@@ -153,7 +154,7 @@ impl WalksnailOsdTool {
                         ui.end_row();
 
                         ui.label("Replacement text").on_hover_text(tooltip_text(
-                            "Drawn in place of hidden stats values, and in place of the GPS coordinates when selected below. Capital letters, digits, spaces and . , - _ : / ! # + = ( ) with at most 10 characters. Also used in ranges.",
+                            "Drawn in place of hidden stats values, and in place of the latitude when selected below. Capital letters, digits, spaces and . , - _ : / ! # + = ( ) with at most 10 characters. Also used in ranges.",
                         ));
                         let response = ui.add(
                             TextEdit::singleline(&mut self.osd_options.replacement_text)
@@ -168,9 +169,15 @@ impl WalksnailOsdTool {
                         ui.end_row();
 
                         ui.label("Text instead of GPS").on_hover_text(tooltip_text(
-                            "Draw the replacement text where the GPS latitude and longitude were, wherever GPS is hidden. Off leaves the space blank.",
+                            "Draw the replacement text where the latitude was, wherever GPS is hidden. The longitude stays blank. Available when GPS is hidden for the whole video or in a range.",
                         ));
-                        changed |= ui.add(toggle(&mut self.osd_options.gps_show_text, "Flight")).changed();
+                        let gps_hidden_somewhere = (osd_on && self.osd_options.auto_mask_gps)
+                            || self.render_ranges.ranges.iter().any(|range| {
+                                range.hide_options().is_some_and(|hide| hide.gps && !hide.no_osd)
+                            });
+                        changed |= ui
+                            .add_enabled(gps_hidden_somewhere, toggle(&mut self.osd_options.gps_show_text, "Flight"))
+                            .changed();
                         ui.end_row();
         });
         ui.add_space(4.0);
@@ -400,21 +407,30 @@ impl WalksnailOsdTool {
 
             ui.horizontal(|ui| {
                         self.preview_step_buttons(ui, ctx);
-                        ui.label("Frame").on_hover_text(tooltip_text(
-                            "The selected frame is also used for centering the OSD. Arrow keys: 1 frame, Shift 10 frames, Ctrl 100 frames, Home and End first and last.",
+                        ui.label("Position").on_hover_text(tooltip_text(
+                            "The selected frame is also used for centering the OSD. Arrow keys: 1 step, Shift 10, Ctrl 100, Home and End first and last.",
                         ));
-                        ui.spacing_mut().slider_width = (ui.available_width() - 90.0).clamp(100.0, 700.0);
+                        ui.spacing_mut().slider_width = (ui.available_width() - 100.0).clamp(100.0, 700.0);
                         let preview_frame_slider = ui.add(
                             Slider::new(
                                 &mut self.osd_preview.preview_frame,
                                 1..=self.osd_file.as_ref().map(|f| f.frame_count).unwrap_or(1),
                             )
-                            .smart_aim(false),
+                            .smart_aim(false)
+                            .show_value(false),
                         );
                         if preview_frame_slider.changed() {
+                            self.osd_preview.typed_secs = None;
                             self.update_osd_preview(ctx);
                         }
+                        self.preview_position_field(ui, ctx);
                     });
+
+            ui.horizontal(|ui| {
+                ui.label("Show and enter the position as");
+                ui.radio_value(&mut self.render_ranges.in_frames, false, "time");
+                ui.radio_value(&mut self.render_ranges.in_frames, true, "video frame number");
+            });
 
             ui.horizontal(|ui| {
                 ui.label("Size");
@@ -443,6 +459,44 @@ impl WalksnailOsdTool {
             if let Some(note) = self.preview_note() {
                 ui.label(note);
             }
+        }
+    }
+
+    /// The position of the preview as time or video frame number. Type a value and press Enter to go
+    /// there.
+    fn preview_position_field(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let in_frames = self.render_ranges.in_frames;
+        let Some((secs, _)) = self.preview_video_interval() else {
+            return;
+        };
+        let Some(video_info) = &self.video_info else {
+            return;
+        };
+        let frame_rate = video_info.frame_rate;
+
+        let response = ui
+            .add(TextEdit::singleline(&mut self.osd_preview.position_text).desired_width(70.0))
+            .on_hover_text(if in_frames {
+                "Video frame number. Press Enter to go there."
+            } else {
+                "Time as m:ss, m:ss.s or seconds. Press Enter to go there."
+            });
+        if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            let text = self.osd_preview.position_text.trim();
+            let target = if in_frames {
+                text.parse::<u32>().ok().map(|frame| frame as f32 / frame_rate)
+            } else {
+                parse_time(text)
+            };
+            if let Some(target) = target {
+                self.go_to_video_time(target, ctx);
+            }
+        } else if !response.has_focus() {
+            self.osd_preview.position_text = if in_frames {
+                format!("{}", (secs * frame_rate).round() as u32)
+            } else {
+                self.preview_time_text(secs)
+            };
         }
     }
 

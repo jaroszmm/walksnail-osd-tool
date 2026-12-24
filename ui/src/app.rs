@@ -124,6 +124,10 @@ pub struct OsdPreview {
     pub size_percent: f32,
     /// Result of the last "Save frame as image"
     pub status_message: Option<String>,
+    /// Video time typed under the preview, used as long as the preview shows the OSD of that moment
+    pub typed_secs: Option<f32>,
+    /// What is being typed in the field under the preview
+    pub position_text: String,
     /// While a step button is held: when it was pressed and when it last stepped (seconds)
     pub held: Option<(f64, f64)>,
 }
@@ -250,7 +254,9 @@ impl WalksnailOsdTool {
             return;
         };
         let frame = frame.clamp(1, osd_file.frame_count.max(1));
-        if frame != self.osd_preview.preview_frame {
+        // A typed time no longer applies when the preview is moved in another way
+        let had_typed_time = self.osd_preview.typed_secs.take().is_some();
+        if frame != self.osd_preview.preview_frame || had_typed_time {
             self.osd_preview.preview_frame = frame;
             self.update_osd_preview(ctx);
         }
