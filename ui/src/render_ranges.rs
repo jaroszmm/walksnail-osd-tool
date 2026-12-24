@@ -7,7 +7,7 @@ use egui::{Color32, DragValue, RichText, TextEdit, Ui};
 
 use crate::{
     timeline::{legend, timeline},
-    util::{card, get_output_video_path, tooltip_text},
+    util::{card, get_output_video_path, toggle, tooltip_text},
     WalksnailOsdTool,
 };
 
@@ -30,17 +30,26 @@ pub enum HideChoice {
     /// FAA mode, everything is hidden.
     Faa,
     Custom,
+    /// The OSD is not rendered at all.
+    NoOsd,
 }
 
 impl HideChoice {
-    const ALL: [Self; 4] = [Self::SameAsOsdOptions, Self::Nothing, Self::Faa, Self::Custom];
+    const ALL: [Self; 5] = [
+        Self::SameAsOsdOptions,
+        Self::Nothing,
+        Self::Faa,
+        Self::Custom,
+        Self::NoOsd,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::SameAsOsdOptions => "Same as OSD options",
             Self::Nothing => "Nothing hidden",
-            Self::Faa => "FAA mode (everything hidden)",
+            Self::Faa => "FAA mode (sensitive data hidden)",
             Self::Custom => "Custom",
+            Self::NoOsd => "NO OSD",
         }
     }
 
@@ -50,6 +59,7 @@ impl HideChoice {
             Self::Nothing => "Show everything in this range.",
             Self::Faa => "Hide the GPS, altitude and home distance during the flight and replace the max altitude and max distance from home on the stats screen.",
             Self::Custom => "Choose what to hide in this range.",
+            Self::NoOsd => "Do not render the OSD in this range. The SRT data follows its own setting.",
         }
     }
 }
@@ -121,6 +131,7 @@ impl RangeInput {
             HideChoice::Nothing => Some(HideOptions::NOTHING),
             HideChoice::Faa => Some(HideOptions::ALL),
             HideChoice::Custom => Some(self.custom_hide),
+            HideChoice::NoOsd => Some(HideOptions::NO_OSD),
         }
     }
 
@@ -207,8 +218,13 @@ impl WalksnailOsdTool {
 
     /// The options and what is drawn for the frame in the preview: exactly what is rendered.
     pub fn preview_settings(&self) -> PreviewSettings {
+        let mut osd_options = self.osd_options.clone();
+        // The mask is edited on the OSD, so it has to be visible then
+        if self.osd_preview.mask_edit_mode_enabled {
+            osd_options.no_osd = false;
+        }
         let whole_video = PreviewSettings {
-            osd_options: self.osd_options.clone(),
+            osd_options,
             srt_options: self.srt_options.clone(),
             draw_osd: true,
             draw_srt: self.srt_options.items().any(),
@@ -267,6 +283,7 @@ impl WalksnailOsdTool {
                     HideChoice::Nothing => "nothing hidden",
                     HideChoice::Faa => "FAA mode",
                     HideChoice::Custom => "custom hiding",
+                    HideChoice::NoOsd => "no OSD",
                 };
                 format!("It is in range {}: {hidden}.", i + 1)
             }
@@ -313,9 +330,9 @@ impl WalksnailOsdTool {
                 ui.add_space(4.0);
 
                 if render_ranges.ranges.is_empty() {
-                    ui.label("No ranges: the whole video is rendered with the OSD.");
+                    ui.label("No ranges: the settings for the whole video apply to all of it.");
                 } else {
-                    ui.label("The OSD is rendered in these parts of the video:");
+                    ui.label("Settings for these parts of the video:");
                 }
 
                 let mut remove = None;
@@ -386,23 +403,26 @@ impl WalksnailOsdTool {
                                         HideChoice::Nothing => HideOptions::NOTHING,
                                         HideChoice::Faa => HideOptions::ALL,
                                         HideChoice::Custom => range.custom_hide,
+                                        HideChoice::NoOsd => HideOptions::NOTHING,
                                     };
+                                    // Custom always shows the OSD, also when the whole video has none
+                                    range.custom_hide.no_osd = false;
                                 }
                             }
 
                             if range.hide_choice == HideChoice::Custom {
                                 ui.add_space(8.0);
                                 ui.label("Flight:");
-                                changed |= ui.checkbox(&mut range.custom_hide.gps, "GPS").changed();
-                                changed |= ui.checkbox(&mut range.custom_hide.altitude, "Altitude").changed();
+                                changed |= ui.add(toggle(&mut range.custom_hide.gps, "GPS")).changed();
+                                changed |= ui.add(toggle(&mut range.custom_hide.altitude, "Altitude")).changed();
                                 changed |= ui
-                                    .checkbox(&mut range.custom_hide.home_distance, "Home distance")
+                                    .add(toggle(&mut range.custom_hide.home_distance, "Home distance"))
                                     .changed();
                                 ui.add_space(8.0);
                                 ui.label("Stats:");
-                                changed |= ui.checkbox(&mut range.custom_hide.stats_altitude, "Altitude").changed();
+                                changed |= ui.add(toggle(&mut range.custom_hide.stats_altitude, "Altitude")).changed();
                                 changed |= ui
-                                    .checkbox(&mut range.custom_hide.stats_home_distance, "Home distance")
+                                    .add(toggle(&mut range.custom_hide.stats_home_distance, "Home distance"))
                                     .changed();
                             }
                         });
@@ -436,13 +456,13 @@ impl WalksnailOsdTool {
                             if range.srt_choice == SrtChoice::Custom {
                                 ui.add_space(8.0);
                                 let items = &mut range.custom_srt;
-                                changed |= ui.checkbox(&mut items.time, "Time").changed();
-                                changed |= ui.checkbox(&mut items.sbat, "SBat").changed();
-                                changed |= ui.checkbox(&mut items.gbat, "GBat").changed();
-                                changed |= ui.checkbox(&mut items.signal, "Signal").changed();
-                                changed |= ui.checkbox(&mut items.latency, "Latency").changed();
-                                changed |= ui.checkbox(&mut items.bitrate, "Bitrate").changed();
-                                changed |= ui.checkbox(&mut items.distance, "Distance").changed();
+                                changed |= ui.add(toggle(&mut items.time, "Time")).changed();
+                                changed |= ui.add(toggle(&mut items.sbat, "SBat")).changed();
+                                changed |= ui.add(toggle(&mut items.gbat, "GBat")).changed();
+                                changed |= ui.add(toggle(&mut items.signal, "Signal")).changed();
+                                changed |= ui.add(toggle(&mut items.latency, "Latency")).changed();
+                                changed |= ui.add(toggle(&mut items.bitrate, "Bitrate")).changed();
+                                changed |= ui.add(toggle(&mut items.distance, "Distance")).changed();
                             }
                         });
                         ui.add_space(4.0);

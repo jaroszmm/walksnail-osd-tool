@@ -2,13 +2,13 @@ use std::time::Instant;
 
 use backend::util::Coordinates;
 use egui::{
-    vec2, Align, Button, CentralPanel, Checkbox, CollapsingHeader, Color32, CursorIcon, Grid, Image, Layout, Rect,
-    RichText, ScrollArea, Sense, Slider, Stroke, Ui, Vec2,
+    vec2, Align, Button, CentralPanel, CollapsingHeader, Color32, CursorIcon, Grid, Image, Layout, Rect, RichText,
+    ScrollArea, Sense, Slider, Stroke, Ui, Vec2,
 };
 
 use crate::{
     osd_preview::{calculate_horizontal_offset, calculate_vertical_offset},
-    util::{card, separator_with_space, tooltip_text},
+    util::{card, separator_with_space, toggle, tooltip_text},
     WalksnailOsdTool,
 };
 
@@ -69,21 +69,31 @@ impl WalksnailOsdTool {
         let mut changed = false;
 
         Grid::new("hide_options").min_col_width(135.0).show(ui, |ui| {
+                        let osd_on = !self.osd_options.no_osd;
                         ui.label("FAA mode").on_hover_text(tooltip_text(
                             "Ticks all the hide options below. During the flight the GPS coordinates, the altitude and the distance to home are not rendered. On the stats screen the max altitude and the max distance from home are replaced with FCKFAA.",
                         ));
                         let mut faa_mode = self.osd_options.faa_mode();
-                        if ui.add(Checkbox::without_text(&mut faa_mode)).changed() {
-                            self.osd_options.set_faa_mode(faa_mode);
-                            changed = true;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(osd_on, toggle(&mut faa_mode, "")).changed() {
+                                self.osd_options.set_faa_mode(faa_mode);
+                                changed = true;
+                            }
+                            ui.add_space(12.0);
+                            changed |= ui
+                                .add(toggle(&mut self.osd_options.no_osd, "NO OSD"))
+                                .on_hover_text(tooltip_text(
+                                    "Do not render the flight controller OSD. The SRT data follows its own settings.",
+                                ))
+                                .changed();
+                        });
                         ui.end_row();
 
                         ui.label("Hide GPS").on_hover_text(tooltip_text(
                             "Automatically detect the GPS latitude and longitude during the flight and do not render them. Supported for INAV, ArduPilot and Betaflight OSD files.",
                         ));
                         ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_gps, "Flight").changed();
+                            changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.auto_mask_gps, "Flight")).changed();
                         });
                         ui.end_row();
 
@@ -91,8 +101,8 @@ impl WalksnailOsdTool {
                             "Flight: do not render the altitude during the flight. Stats: replace the max altitude on the stats screen with FCKFAA (INAV and Betaflight).",
                         ));
                         ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_altitude, "Flight").changed();
-                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_altitude, "Stats").changed();
+                            changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.auto_mask_altitude, "Flight")).changed();
+                            changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.stats_mask_altitude, "Stats")).changed();
                         });
                         ui.end_row();
 
@@ -100,8 +110,8 @@ impl WalksnailOsdTool {
                             "Flight: do not render the distance to home during the flight. Stats: replace the max distance from home on the stats screen with FCKFAA (INAV and Betaflight).",
                         ));
                         ui.horizontal(|ui| {
-                            changed |= ui.checkbox(&mut self.osd_options.auto_mask_home_distance, "Flight").changed();
-                            changed |= ui.checkbox(&mut self.osd_options.stats_mask_home_distance, "Stats").changed();
+                            changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.auto_mask_home_distance, "Flight")).changed();
+                            changed |= ui.add_enabled(osd_on, toggle(&mut self.osd_options.stats_mask_home_distance, "Stats")).changed();
                         });
                         ui.end_row();
         });
@@ -209,7 +219,7 @@ impl WalksnailOsdTool {
                             .on_hover_text(tooltip_text("Attempt to correct for wrong OSD timestamps in <=32.37.10 firmwares that causes video and OSD to get out of sync."));
                         ui.horizontal(|ui| {
                             changed |= ui
-                                .add(Checkbox::without_text(&mut self.osd_options.adjust_playback_speed))
+                                .add(toggle(&mut self.osd_options.adjust_playback_speed, ""))
                                 .changed()
                         });
                         ui.end_row();
@@ -282,16 +292,16 @@ impl WalksnailOsdTool {
                         let options = &mut self.srt_options;
                         let has_distance = self.srt_file.as_ref().map(|s| s.has_distance).unwrap_or(true);
                         Grid::new("srt_selection").show(ui, |ui| {
-                            changed |= ui.checkbox(&mut options.show_time, "Time").changed();
-                            changed |= ui.checkbox(&mut options.show_sbat, "SBat").changed();
-                            changed |= ui.checkbox(&mut options.show_gbat, "GBat").changed();
-                            changed |= ui.checkbox(&mut options.show_signal, "Signal").changed();
+                            changed |= ui.add(toggle(&mut options.show_time, "Time")).changed();
+                            changed |= ui.add(toggle(&mut options.show_sbat, "SBat")).changed();
+                            changed |= ui.add(toggle(&mut options.show_gbat, "GBat")).changed();
+                            changed |= ui.add(toggle(&mut options.show_signal, "Signal")).changed();
                             ui.end_row();
 
-                            changed |= ui.checkbox(&mut options.show_latency, "Latency").changed();
-                            changed |= ui.checkbox(&mut options.show_bitrate, "Bitrate").changed();
+                            changed |= ui.add(toggle(&mut options.show_latency, "Latency")).changed();
+                            changed |= ui.add(toggle(&mut options.show_bitrate, "Bitrate")).changed();
                             changed |= ui
-                                .add_enabled(has_distance, Checkbox::new(&mut options.show_distance, "Distance"))
+                                .add_enabled(has_distance, toggle(&mut options.show_distance, "Distance"))
                                 .changed();
                             ui.end_row();
                         });
@@ -515,7 +525,7 @@ impl WalksnailOsdTool {
                             }
 
                             if ui
-                                .add(Checkbox::without_text(&mut self.render_settings.show_undetected_encoders))
+                                .add(toggle(&mut self.render_settings.show_undetected_encoders, ""))
                                 .changed() {
                                     self.render_settings.selected_encoder_idx = 0;
                                     self.render_settings.encoder =
@@ -529,7 +539,7 @@ impl WalksnailOsdTool {
                             .on_hover_text(tooltip_text("Render with the same codec, resolution, frame rate and bitrate as the input video, so nothing is scaled and the encoder does no more work than needed. If the selected encoder uses a different codec than the input video, an encoder with the right codec is picked automatically (same hardware vendor first)."));
                         ui.horizontal(|ui| {
                             changed |= ui
-                                .add(Checkbox::without_text(&mut self.render_settings.match_source))
+                                .add(toggle(&mut self.render_settings.match_source, ""))
                                 .changed();
                             if self.render_settings.match_source {
                                 if let Some(info) = &self.video_info {
@@ -561,14 +571,14 @@ impl WalksnailOsdTool {
 
                         ui.label("Upscale to 1440p").on_hover_text(tooltip_text("Upscale the output video to 1440p to get better quality after uplaoding to YouTube."));
                         changed |= ui
-                            .add_enabled(!match_source, Checkbox::without_text(&mut self.render_settings.upscale))
+                            .add_enabled(!match_source, toggle(&mut self.render_settings.upscale, ""))
                             .on_disabled_hover_text(tooltip_text("The output has the resolution of the input video."))
                             .changed();
                         ui.end_row();
 
                         ui.label("Chroma key").on_hover_text(tooltip_text("Render the video with a chroma key instead of the input video so the OSD can be overlay in video editing software."));
                         ui.horizontal(|ui| {
-                            changed |= ui.add(Checkbox::without_text(&mut self.render_settings.use_chroma_key)).changed();
+                            changed |= ui.add(toggle(&mut self.render_settings.use_chroma_key, "")).changed();
                             changed |= ui.color_edit_button_rgb(&mut self.render_settings.chroma_key).changed();
                         });
                         ui.end_row();

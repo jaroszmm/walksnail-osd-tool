@@ -22,7 +22,7 @@ use crate::{
     osd_preview::create_osd_preview,
     render_ranges::RenderRanges,
     render_status::RenderStatus,
-    util::{set_custom_fonts, set_style},
+    util::{set_custom_fonts, set_style, toggle},
 };
 
 #[derive(Default)]
@@ -65,7 +65,7 @@ impl WalksnailOsdTool {
         update_check_promise: Option<Promise<Result<Option<GitHubReleaseItem>, LookupError>>>,
     ) -> Self {
         set_style(ctx);
-        let mut visuals = Visuals::light();
+        let mut visuals = Visuals::dark();
         visuals.indent_has_left_vline = false;
         set_custom_fonts(ctx);
         ctx.set_visuals(visuals);
@@ -93,6 +93,7 @@ impl WalksnailOsdTool {
             },
             encoders,
             srt_font: Some(srt_font),
+            dark_mode: true,
             osd_options,
             srt_options,
             font_file,
@@ -403,10 +404,10 @@ impl WalksnailOsdTool {
 
                         ui.horizontal(|ui| {
                             if ui
-                                .checkbox(
+                                .add(toggle(
                                     &mut self.app_update.check_on_startup,
                                     "Check for updates on when program starts",
-                                )
+                                ))
                                 .changed()
                             {
                                 self.config_changed = Instant::now().into();

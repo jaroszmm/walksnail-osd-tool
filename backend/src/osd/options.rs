@@ -30,6 +30,9 @@ pub struct OsdOptions {
     /// Replace the max distance from home on the stats screen.
     #[serde(default)]
     pub stats_mask_home_distance: bool,
+    /// Do not render the flight controller OSD at all. The SRT data is not affected.
+    #[serde(default)]
+    pub no_osd: bool,
 }
 
 /// What is hidden in the OSD. Every range of a render can have its own.
@@ -45,6 +48,8 @@ pub struct HideOptions {
     pub stats_altitude: bool,
     /// Max distance from home on the stats screen
     pub stats_home_distance: bool,
+    /// The whole OSD
+    pub no_osd: bool,
 }
 
 impl HideOptions {
@@ -55,6 +60,7 @@ impl HideOptions {
         home_distance: false,
         stats_altitude: false,
         stats_home_distance: false,
+        no_osd: false,
     };
 
     /// Everything is hidden (FAA mode).
@@ -64,6 +70,13 @@ impl HideOptions {
         home_distance: true,
         stats_altitude: true,
         stats_home_distance: true,
+        no_osd: false,
+    };
+
+    /// No OSD at all.
+    pub const NO_OSD: Self = Self {
+        no_osd: true,
+        ..Self::NOTHING
     };
 }
 
@@ -75,6 +88,7 @@ impl OsdOptions {
             home_distance: self.auto_mask_home_distance,
             stats_altitude: self.stats_mask_altitude,
             stats_home_distance: self.stats_mask_home_distance,
+            no_osd: self.no_osd,
         }
     }
 
@@ -86,6 +100,7 @@ impl OsdOptions {
         options.auto_mask_home_distance = hide.home_distance;
         options.stats_mask_altitude = hide.stats_altitude;
         options.stats_mask_home_distance = hide.stats_home_distance;
+        options.no_osd = hide.no_osd;
         options
     }
 
@@ -147,6 +162,22 @@ mod tests {
         options.set_faa_mode(false);
         assert_eq!(options.hide_options(), HideOptions::NOTHING);
         assert!(!options.faa_mode());
+    }
+
+    #[test]
+    fn no_osd_keeps_the_hide_selection_and_ranges_can_override_it() {
+        let mut options = OsdOptions::default();
+        options.set_faa_mode(true);
+        options.no_osd = true;
+        assert!(!options.faa_mode());
+        assert!(options.auto_mask_gps && options.stats_mask_home_distance);
+
+        assert!(!options.with_hide_options(HideOptions::NOTHING).no_osd);
+        assert!(!options.with_hide_options(HideOptions::ALL).no_osd);
+        assert!(OsdOptions::default().with_hide_options(HideOptions::NO_OSD).no_osd);
+
+        options.no_osd = false;
+        assert!(options.faa_mode());
     }
 
     #[test]

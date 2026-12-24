@@ -18,6 +18,9 @@ pub fn get_character_size(lines: u32) -> CharacterSize {
 
 #[inline]
 pub fn overlay_osd(image: &mut RgbaImage, osd_frame: &osd::Frame, font: &font::FontFile, osd_options: &OsdOptions) {
+    if osd_options.no_osd {
+        return;
+    }
     // TODO: check if this can be run in parallel
     let osd_character_size = get_character_size(image.height());
     let masks = &osd_frame.auto_masks;

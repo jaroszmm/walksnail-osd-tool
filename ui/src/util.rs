@@ -395,3 +395,61 @@ mod tests {
         assert!(!should_update_to_version(&current_version, &current_version));
     }
 }
+
+/// An on/off switch with an optional label. Clicking the label also flips it.
+pub fn toggle<'a>(on: &'a mut bool, label: &'a str) -> impl egui::Widget + 'a {
+    move |ui: &mut Ui| -> egui::Response {
+        let height = ui.spacing().interact_size.y;
+        let switch_size = egui::vec2(height * 1.8, height);
+        let gap = if label.is_empty() {
+            0.0
+        } else {
+            ui.spacing().icon_spacing
+        };
+        let text = egui::WidgetText::from(label).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Button,
+        );
+        let text_width = if label.is_empty() { 0.0 } else { text.size().x };
+        let size = egui::vec2(switch_size.x + gap + text_width, height.max(text.size().y));
+
+        let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+        if response.clicked() {
+            *on = !*on;
+            response.mark_changed();
+        }
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, label));
+
+        if ui.is_rect_visible(rect) {
+            let how_on = ui.ctx().animate_bool(response.id, *on);
+            let visuals = ui.style().interact(&response);
+            let switch = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - switch_size.y / 2.0),
+                switch_size,
+            );
+            let radius = switch.height() / 2.0;
+            let off_color = if ui.visuals().dark_mode {
+                egui::Color32::from_gray(85)
+            } else {
+                egui::Color32::from_gray(180)
+            };
+            let fill = if *on {
+                egui::Color32::from_rgb(10, 110, 168)
+            } else {
+                off_color
+            };
+            ui.painter().rect_filled(switch, radius, fill);
+            let knob_x = egui::lerp((switch.left() + radius)..=(switch.right() - radius), how_on);
+            ui.painter().circle_filled(
+                egui::pos2(knob_x, switch.center().y),
+                0.75 * radius,
+                egui::Color32::WHITE,
+            );
+            let text_position = egui::pos2(switch.right() + gap, rect.center().y - text.size().y / 2.0);
+            ui.painter().galley(text_position, text, visuals.text_color());
+        }
+        response
+    }
+}

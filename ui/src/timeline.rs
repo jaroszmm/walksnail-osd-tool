@@ -26,6 +26,8 @@ fn range_color(choice: HideChoice, dark: bool) -> Color32 {
         (HideChoice::Faa, false) => Color32::from_rgb(200, 110, 170),
         (HideChoice::Custom, true) => Color32::from_rgb(168, 120, 42),
         (HideChoice::Custom, false) => Color32::from_rgb(220, 175, 90),
+        (HideChoice::NoOsd, true) => Color32::from_rgb(105, 105, 115),
+        (HideChoice::NoOsd, false) => Color32::from_rgb(160, 160, 170),
     }
 }
 
@@ -39,6 +41,7 @@ pub fn legend(ui: &mut Ui) {
             (HideChoice::Nothing, "nothing hidden"),
             (HideChoice::Faa, "FAA mode"),
             (HideChoice::Custom, "custom"),
+            (HideChoice::NoOsd, "no OSD"),
         ] {
             ui.colored_label(range_color(choice, dark), "■");
             ui.label(text);
