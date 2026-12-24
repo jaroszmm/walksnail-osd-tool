@@ -5,7 +5,7 @@ use std::{
 };
 
 use backend::{config::AppConfig, ffmpeg::VideoInfo, font::FontFile, osd::OsdFile, srt::SrtFile};
-use egui::{FontFamily, FontId, Frame, Margin, RichText, Separator, TextStyle, Ui};
+use egui::{FontFamily, FontId, Frame, Margin, RichText, TextStyle, Ui};
 use github_release_check::{GitHubReleaseItem, LookupError};
 use semver::Version;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -88,13 +88,6 @@ pub fn matching_file_with_extension(path: &PathBuf, extention: &str) -> PathBuf 
     parent.join(file_name).with_extension(extention)
 }
 
-pub fn separator_with_space(ui: &mut Ui, space: f32) {
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.noninteractive.bg_stroke.width = 0.5;
-        ui.add(Separator::default().spacing(space));
-    });
-}
-
 /// A rounded box with a small heading.
 pub fn card<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::group(ui.style())
@@ -110,6 +103,22 @@ pub fn card<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -> R
             );
             ui.add_space(4.0);
             add_contents(ui)
+        })
+        .inner
+}
+
+/// A card whose content can be folded away. Closed when the app starts.
+pub fn section<R>(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    Frame::group(ui.style())
+        .rounding(8.0)
+        .inner_margin(10.0)
+        .fill(ui.visuals().faint_bg_color)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::CollapsingHeader::new(RichText::new(title.to_uppercase()).size(13.0))
+                .default_open(false)
+                .show_unindented(ui, add_contents)
+                .body_returned
         })
         .inner
 }

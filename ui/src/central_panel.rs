@@ -2,13 +2,13 @@ use std::time::Instant;
 
 use backend::util::Coordinates;
 use egui::{
-    vec2, Align, Button, CentralPanel, CollapsingHeader, Color32, CursorIcon, Grid, Image, Layout, Rect, RichText,
+    vec2, Align, Button, CentralPanel, Color32, CursorIcon, Grid, Image, Layout, Rect, RichText,
     ScrollArea, Sense, Slider, Stroke, Ui, Vec2,
 };
 
 use crate::{
     osd_preview::{calculate_horizontal_offset, calculate_vertical_offset},
-    util::{card, separator_with_space, toggle, tooltip_text},
+    util::{card, section, toggle, tooltip_text},
     WalksnailOsdTool,
 };
 
@@ -16,52 +16,86 @@ impl WalksnailOsdTool {
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         CentralPanel::default().show(ctx, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
-                // Shorter sliders in a narrow window so the rows of options are not cut off
-                ui.style_mut().spacing.slider_width =
-                    (ui.available_width() - self.ui_dimensions.options_column1_width - 330.0)
-                        .clamp(60.0, self.ui_dimensions.osd_position_sliders_length);
-
-                self.preview_and_hide_options(ui, ctx);
+                self.preview_and_options(ui, ctx);
 
                 ui.add_space(8.0);
 
                 self.render_ranges_options(ui, ctx);
-
-                ui.add_space(8.0);
-
-                self.osd_position_options(ui, ctx);
-
-                separator_with_space(ui, 10.0);
-
-                self.srt_options(ui, ctx);
-
-                separator_with_space(ui, 10.0);
-
-                self.rendering_options(ui);
             });
         });
     }
 
-    /// The preview and next to it what is hidden for the whole video. Below each other in a narrow window.
-    fn preview_and_hide_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// The preview with the options to the right of it: in two columns when there is room for
+    /// them, else in one. In a narrow window everything is below each other.
+    fn preview_and_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        const MIN_COLUMN_WIDTH: f32 = 330.0;
+        const MIN_LEFT_WIDTH: f32 = 440.0;
+
         let total_width = ui.available_width();
+        let spacing = ui.spacing().item_spacing.x;
         if total_width < 700.0 {
             card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
             ui.add_space(8.0);
-            card(ui, "Whole video", |ui| self.hide_options(ui, ctx));
+            self.first_options_column(ui, ctx, total_width);
+            ui.add_space(8.0);
+            self.second_options_column(ui, ctx, total_width);
             return;
         }
 
-        let right_width = (total_width * 0.34).clamp(310.0, 440.0);
-        let left_width = total_width - right_width - ui.spacing().item_spacing.x;
+        // The preview takes the width it can use at its largest, the options get the rest
+        let aspect_ratio = self
+            .video_info
+            .as_ref()
+            .map(|v| v.width as f32 / v.height as f32)
+            .unwrap_or(16.0 / 9.0);
+        let preview_width = ctx.screen_rect().height() * 0.4 * aspect_ratio + 24.0;
+        let two_columns = total_width >= MIN_LEFT_WIDTH + 2.0 * (MIN_COLUMN_WIDTH + spacing);
+        let columns = if two_columns { 2.0 } else { 1.0 };
+        let min_options_width = columns * (MIN_COLUMN_WIDTH + spacing);
+        let left_width = preview_width
+            .min(total_width - min_options_width)
+            .max(MIN_LEFT_WIDTH.min(total_width - MIN_COLUMN_WIDTH - spacing));
+        let column_width = (total_width - left_width) / columns - spacing;
+
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(left_width, 1.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
             });
-            ui.allocate_ui_with_layout(vec2(right_width, 1.0), Layout::top_down(Align::Min), |ui| {
-                card(ui, "Whole video", |ui| self.hide_options(ui, ctx));
+            ui.allocate_ui_with_layout(vec2(column_width, 1.0), Layout::top_down(Align::Min), |ui| {
+                self.first_options_column(ui, ctx, column_width);
+                if !two_columns {
+                    ui.add_space(8.0);
+                    self.second_options_column(ui, ctx, column_width);
+                }
             });
+            if two_columns {
+                ui.allocate_ui_with_layout(vec2(column_width, 1.0), Layout::top_down(Align::Min), |ui| {
+                    self.second_options_column(ui, ctx, column_width);
+                });
+            }
         });
+    }
+
+    fn first_options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
+        self.fit_sliders(ui, width);
+        card(ui, "Whole video", |ui| self.hide_options(ui, ctx));
+        ui.add_space(8.0);
+        section(ui, "OSD Position", |ui| self.osd_position_options(ui, ctx));
+        ui.add_space(8.0);
+        section(ui, "Mask", |ui| self.mask_options(ui, ctx));
+    }
+
+    fn second_options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
+        self.fit_sliders(ui, width);
+        section(ui, "SRT Options", |ui| self.srt_options(ui, ctx));
+        ui.add_space(8.0);
+        section(ui, "Rendering Options", |ui| self.rendering_options(ui));
+    }
+
+    /// Shorter sliders in a narrow column so the rows of options are not cut off
+    fn fit_sliders(&self, ui: &mut Ui, column_width: f32) {
+        ui.style_mut().spacing.slider_width = (column_width - self.ui_dimensions.options_column1_width - 250.0)
+            .clamp(50.0, self.ui_dimensions.osd_position_sliders_length);
     }
 
     /// What is hidden in the whole video. The ranges can override this.
@@ -127,10 +161,7 @@ impl WalksnailOsdTool {
     fn osd_position_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut changed = false;
 
-        CollapsingHeader::new(RichText::new("OSD Position and Mask").heading())
-            .default_open(true)
-            .show_unindented(ui, |ui| {
-                Grid::new("osd_options")
+        Grid::new("osd_options")
                     .min_col_width(self.ui_dimensions.options_column1_width)
                     .show(ui, |ui| {
                         ui.label("Horizontal position")
@@ -195,6 +226,27 @@ impl WalksnailOsdTool {
                         });
                         ui.end_row();
 
+                        ui.label("Adjust playback speed")
+                            .on_hover_text(tooltip_text("Attempt to correct for wrong OSD timestamps in <=32.37.10 firmwares that causes video and OSD to get out of sync."));
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .add(toggle(&mut self.osd_options.adjust_playback_speed, ""))
+                                .changed()
+                        });
+                        ui.end_row();
+
+                    });
+
+        if changed {
+            self.update_osd_preview(ctx);
+            self.config_changed = Some(Instant::now());
+        }
+    }
+
+    fn mask_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        Grid::new("mask_options")
+            .min_col_width(self.ui_dimensions.options_column1_width)
+            .show(ui, |ui| {
                         ui.label("Mask")
                             .on_hover_text(tooltip_text("Click edit to select OSD elements on the preview that should not be rendered on the video. This can be useful to hide GPS coordinates, etc."));
                         ui.horizontal(|ui| {
@@ -215,98 +267,83 @@ impl WalksnailOsdTool {
                         });
                         ui.end_row();
 
-                        ui.label("Adjust playback speed")
-                            .on_hover_text(tooltip_text("Attempt to correct for wrong OSD timestamps in <=32.37.10 firmwares that causes video and OSD to get out of sync."));
-                        ui.horizontal(|ui| {
-                            changed |= ui
-                                .add(toggle(&mut self.osd_options.adjust_playback_speed, ""))
-                                .changed()
-                        });
-                        ui.end_row();
-
-                    });
             });
-
-        if changed {
-            self.update_osd_preview(ctx);
-            self.config_changed = Some(Instant::now());
-        }
     }
 
     fn srt_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut changed = false;
 
-        CollapsingHeader::new(RichText::new("SRT Options").heading())
-            .default_open(true)
-            .show_unindented(ui, |ui| {
-                Grid::new("srt_options")
-                    .min_col_width(self.ui_dimensions.options_column1_width)
-                    .show(ui, |ui| {
-                        ui.label("Horizontal position").on_hover_text(tooltip_text(
-                            "Horizontal position of the SRT data (% of the total video width from the left edge).",
-                        ));
-                        ui.horizontal(|ui| {
-                            changed |= ui
-                                .add(Slider::new(&mut self.srt_options.position.x, 0.0..=100.0).fixed_decimals(1))
-                                .changed();
+        Grid::new("srt_options")
+            .min_col_width(self.ui_dimensions.options_column1_width)
+            .show(ui, |ui| {
+                ui.label("Horizontal position").on_hover_text(tooltip_text(
+                    "Horizontal position of the SRT data (% of the total video width from the left edge).",
+                ));
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(Slider::new(&mut self.srt_options.position.x, 0.0..=100.0).fixed_decimals(1))
+                        .changed();
 
-                            if ui.button("Reset").clicked() {
-                                self.srt_options.position.x = 1.5;
-                                changed |= true;
-                            }
-                        });
-                        ui.end_row();
+                    if ui.button("Reset").clicked() {
+                        self.srt_options.position.x = 1.5;
+                        changed |= true;
+                    }
+                });
+                ui.end_row();
 
-                        ui.label("Vertical position").on_hover_text(tooltip_text(
-                            "Vertical position of the SR data (% of video height from the top edge).",
-                        ));
-                        ui.horizontal(|ui| {
-                            changed |= ui
-                                .add(Slider::new(&mut self.srt_options.position.y, 0.0..=100.0).fixed_decimals(1))
-                                .changed();
+                ui.label("Vertical position").on_hover_text(tooltip_text(
+                    "Vertical position of the SR data (% of video height from the top edge).",
+                ));
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(Slider::new(&mut self.srt_options.position.y, 0.0..=100.0).fixed_decimals(1))
+                        .changed();
 
-                            if ui.button("Reset").clicked() {
-                                self.srt_options.position.y = 95.0;
-                                changed |= true;
-                            }
-                        });
-                        ui.end_row();
+                    if ui.button("Reset").clicked() {
+                        self.srt_options.position.y = 95.0;
+                        changed |= true;
+                    }
+                });
+                ui.end_row();
 
-                        ui.label("Size")
-                            .on_hover_text(tooltip_text("Font size of the SRT data."));
-                        ui.horizontal(|ui| {
-                            changed |= ui
-                                .add(Slider::new(&mut self.srt_options.scale, 10.0..=60.0).fixed_decimals(1))
-                                .changed();
+                ui.label("Size")
+                    .on_hover_text(tooltip_text("Font size of the SRT data."));
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(Slider::new(&mut self.srt_options.scale, 10.0..=60.0).fixed_decimals(1))
+                        .changed();
 
-                            if ui.button("Reset").clicked() {
-                                self.srt_options.scale = 35.0;
-                                changed |= true;
-                            }
-                        });
-                        ui.end_row();
+                    if ui.button("Reset").clicked() {
+                        self.srt_options.scale = 35.0;
+                        changed |= true;
+                    }
+                });
+                ui.end_row();
 
-                        ui.label("SRT data").on_hover_text(tooltip_text(
-                            "Select data from the SRT file to be rendered on the video.",
-                        ));
-                        let options = &mut self.srt_options;
-                        let has_distance = self.srt_file.as_ref().map(|s| s.has_distance).unwrap_or(true);
-                        Grid::new("srt_selection").show(ui, |ui| {
-                            changed |= ui.add(toggle(&mut options.show_time, "Time")).changed();
-                            changed |= ui.add(toggle(&mut options.show_sbat, "SBat")).changed();
-                            changed |= ui.add(toggle(&mut options.show_gbat, "GBat")).changed();
-                            changed |= ui.add(toggle(&mut options.show_signal, "Signal")).changed();
-                            ui.end_row();
+                ui.label("SRT data").on_hover_text(tooltip_text(
+                    "Select data from the SRT file to be rendered on the video.",
+                ));
+                let options = &mut self.srt_options;
+                let has_distance = self.srt_file.as_ref().map(|s| s.has_distance).unwrap_or(true);
+                Grid::new("srt_selection").show(ui, |ui| {
+                    changed |= ui.add(toggle(&mut options.show_time, "Time")).changed();
+                    changed |= ui.add(toggle(&mut options.show_sbat, "SBat")).changed();
+                    ui.end_row();
 
-                            changed |= ui.add(toggle(&mut options.show_latency, "Latency")).changed();
-                            changed |= ui.add(toggle(&mut options.show_bitrate, "Bitrate")).changed();
-                            changed |= ui
-                                .add_enabled(has_distance, toggle(&mut options.show_distance, "Distance"))
-                                .changed();
-                            ui.end_row();
-                        });
-                        ui.end_row();
-                    });
+                    changed |= ui.add(toggle(&mut options.show_gbat, "GBat")).changed();
+                    changed |= ui.add(toggle(&mut options.show_signal, "Signal")).changed();
+                    ui.end_row();
+
+                    changed |= ui.add(toggle(&mut options.show_latency, "Latency")).changed();
+                    changed |= ui.add(toggle(&mut options.show_bitrate, "Bitrate")).changed();
+                    ui.end_row();
+
+                    changed |= ui
+                        .add_enabled(has_distance, toggle(&mut options.show_distance, "Distance"))
+                        .changed();
+                    ui.end_row();
+                });
+                ui.end_row();
             });
 
         if changed {
@@ -491,22 +528,21 @@ impl WalksnailOsdTool {
 
     fn rendering_options(&mut self, ui: &mut Ui) {
         let mut changed = false;
-        CollapsingHeader::new(RichText::new("Rendering Options").heading())
-            .default_open(true)
-            .show_unindented(ui, |ui| {
-                let selectable_encoders = self
-                    .encoders
-                    .iter()
-                    .filter(|e| self.render_settings.show_undetected_encoders || e.detected)
-                    .collect::<Vec<_>>();
+        let encoder_list_width =
+            (ui.available_width() - self.ui_dimensions.options_column1_width - 80.0).clamp(120.0, 350.0);
+        let selectable_encoders = self
+            .encoders
+            .iter()
+            .filter(|e| self.render_settings.show_undetected_encoders || e.detected)
+            .collect::<Vec<_>>();
 
-                Grid::new("render_options")
+        Grid::new("render_options")
                     .min_col_width(self.ui_dimensions.options_column1_width)
                     .show(ui, |ui| {
                         ui.label("Encoder")
                             .on_hover_text(tooltip_text("Encoder used for rendering. In some cases not all available encoders are detected. Check the box to also show these."));
                         ui.horizontal(|ui| {
-                            let selection = egui::ComboBox::from_id_source("encoder").width(350.0).show_index(
+                            let selection = egui::ComboBox::from_id_source("encoder").width(encoder_list_width).show_index(
                                 ui,
                                 &mut self.render_settings.selected_encoder_idx,
                                 selectable_encoders.len(),
@@ -537,7 +573,7 @@ impl WalksnailOsdTool {
 
                         ui.label("Match source video")
                             .on_hover_text(tooltip_text("Render with the same codec, resolution, frame rate and bitrate as the input video, so nothing is scaled and the encoder does no more work than needed. If the selected encoder uses a different codec than the input video, an encoder with the right codec is picked automatically (same hardware vendor first)."));
-                        ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
                             changed |= ui
                                 .add(toggle(&mut self.render_settings.match_source, ""))
                                 .changed();
@@ -583,7 +619,6 @@ impl WalksnailOsdTool {
                         });
                         ui.end_row();
                     });
-            });
 
         if changed {
             self.config_changed = Some(Instant::now());
