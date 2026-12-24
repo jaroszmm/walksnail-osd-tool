@@ -100,8 +100,9 @@ struct SymbolSet {
     /// The row position is not fixed (it depends on the enabled stats and the stats page) so the
     /// row is found by its label.
     stats_altitude_label: Option<&'static str>,
-    /// Label of the "maximum distance from home" row on the stats screen.
-    stats_home_distance_label: Option<&'static str>,
+    /// Labels of the "maximum distance from home" row on the stats screen. The wording differs
+    /// between firmware versions, so every known one is listed. Empty when there is no such row.
+    stats_home_distance_labels: &'static [&'static str],
 }
 
 const INAV: SymbolSet = SymbolSet {
@@ -118,7 +119,10 @@ const INAV: SymbolSet = SymbolSet {
     extra_number_glyphs: &[(0xA1, 0xAA), (0xB1, 0xBA)],
     coordinate_gap: 0,
     stats_altitude_label: Some(STATS_ALTITUDE_LABEL),
-    stats_home_distance_label: Some("MAX DISTANCE FROM"),
+    // "MAX DISTANCE" is INAV 7 and also matches "MAX DISTANCE FROM <home>" of INAV 8 and 9.
+    // "DISTANCE FROM <home>" is what INAV 8 and 9 draw on non-HD screens.
+    // The flown distance ("TRAVELED DISTANCE" / "FLIGHT DISTANCE") matches neither.
+    stats_home_distance_labels: &["MAX DISTANCE", "DISTANCE FROM"],
 };
 
 const ARDUPILOT: SymbolSet = SymbolSet {
@@ -134,7 +138,7 @@ const ARDUPILOT: SymbolSet = SymbolSet {
     coordinate_gap: 3,
     // ArduPilot's stats screen has icons instead of text labels
     stats_altitude_label: None,
-    stats_home_distance_label: None,
+    stats_home_distance_labels: &[],
 };
 
 const BETAFLIGHT: SymbolSet = SymbolSet {
@@ -151,7 +155,7 @@ const BETAFLIGHT: SymbolSet = SymbolSet {
     extra_number_glyphs: &[],
     coordinate_gap: 0,
     stats_altitude_label: Some(STATS_ALTITUDE_LABEL),
-    stats_home_distance_label: Some("MAX DISTANCE"),
+    stats_home_distance_labels: &["MAX DISTANCE"],
 };
 
 /// Printed by both INAV and Betaflight on the stats screen.
@@ -300,11 +304,15 @@ fn find_label(grid: &Grid, y: usize, label: &str) -> Option<i32> {
     })
 }
 
-/// Find the value of the stats row with `label`: the cells after the ':' that follows the label.
-fn find_stats_value(grid: &Grid, label: &str) -> StatsValue {
+/// Find the value of the stats row with one of `labels`: the cells after the ':' that follows the label.
+fn find_stats_value(grid: &Grid, labels: &[&str]) -> StatsValue {
     let mut value = StatsValue::default();
     for y in 0..GRID_HEIGHT {
-        let Some(label_x) = find_label(grid, y, label) else {
+        // Only the first matching label counts, so that a row is never replaced twice
+        let Some((label_x, label)) = labels
+            .iter()
+            .find_map(|label| find_label(grid, y, label).map(|x| (x, label)))
+        else {
             continue;
         };
         let label_end = label_x + label.len() as i32;
@@ -358,11 +366,9 @@ pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
         }
     }
     if let Some(label) = set.stats_altitude_label {
-        masks.stats_altitude = find_stats_value(&grid, label);
+        masks.stats_altitude = find_stats_value(&grid, &[label]);
     }
-    if let Some(label) = set.stats_home_distance_label {
-        masks.stats_home_distance = find_stats_value(&grid, label);
-    }
+    masks.stats_home_distance = find_stats_value(&grid, set.stats_home_distance_labels);
     masks
 }
 
@@ -622,6 +628,39 @@ mod tests {
             "the icon in the label is not the live home distance"
         );
         assert!(m.stats_altitude.hidden.is_empty());
+    }
+
+    #[test]
+    fn inav7_stats_max_distance_replaced_and_traveled_distance_kept() {
+        // Layout of a real INAV 7 stats screen: the value is followed by a unit glyph
+        let mut glyphs = stats_row(
+            3,
+            "MAX DISTANCE",
+            7,
+            24,
+            &[Some(b'7' as u16), Some(b'5' as u16), Some(b'3' as u16), Some(0x82)],
+        );
+        glyphs.extend(stats_row(4, "TRAVELED DISTANCE", 7, 24, &s("11.62")));
+        glyphs.extend(stats_row(5, "MAX ALTITUDE", 7, 24, &s("431")));
+        let m = detect(&glyphs, &FcFirmware::Inav);
+
+        assert!(masked(&m.stats_home_distance.hidden, 3, 26..30));
+        assert_eq!(m.stats_home_distance.hidden.len(), 4, "only the max distance row");
+        assert_eq!(replacement_text(&m.stats_home_distance), "FCKFAA");
+        assert_eq!(m.stats_altitude.hidden.len(), 3);
+    }
+
+    #[test]
+    fn inav9_stats_non_hd_distance_from_home_replaced() {
+        let mut glyphs = row(4, 6, &s("DISTANCE FROM"));
+        glyphs.extend(row(4, 20, &[Some(0x10)]));
+        glyphs.extend(row(4, 24, &[Some(b':' as u16), None, Some(b'4' as u16), Some(0x82)]));
+        glyphs.extend(stats_row(3, "FLIGHT DISTANCE", 6, 24, &s("3.39")));
+        let m = detect(&glyphs, &FcFirmware::Inav);
+
+        assert!(masked(&m.stats_home_distance.hidden, 4, 26..28));
+        assert_eq!(m.stats_home_distance.hidden.len(), 2);
+        assert_eq!(replacement_text(&m.stats_home_distance), "FCKFAA");
     }
 
     #[test]
