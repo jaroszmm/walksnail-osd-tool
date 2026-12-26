@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::{fmt::Display, str::FromStr};
 
 use super::error::OsdFileError;
 
@@ -12,10 +12,10 @@ pub enum FcFirmware {
     Unknown,
 }
 
-impl TryFrom<&str> for FcFirmware {
-    type Error = OsdFileError;
+impl FromStr for FcFirmware {
+    type Err = OsdFileError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         use FcFirmware::*;
         match value {
             "BTFL" => Ok(Betaflight),
@@ -33,7 +33,7 @@ impl TryFrom<&[u8]> for FcFirmware {
 
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
         let string = std::str::from_utf8(value)?;
-        string.try_into()
+        string.parse()
     }
 }
 

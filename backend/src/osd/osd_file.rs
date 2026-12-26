@@ -74,6 +74,8 @@ impl OsdFile {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
     use crate::util::Coordinates;
 
@@ -102,7 +104,10 @@ mod tests {
             }
             bytes.extend(frame);
         }
-        let path = std::env::temp_dir().join(format!("wsosd-test-{}.osd", std::process::id()));
+        // Tests run at the same time, so every call needs its own file
+        static FILE_NUMBER: AtomicU32 = AtomicU32::new(0);
+        let number = FILE_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("wsosd-test-{}-{number}.osd", std::process::id()));
         fs::write(&path, bytes).unwrap();
         path
     }
