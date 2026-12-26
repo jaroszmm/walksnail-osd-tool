@@ -10,7 +10,7 @@
 //! Symbol codes were taken from the firmware sources:
 //! - INAV:      `src/main/drivers/osd_symbols.h`
 //! - Betaflight:`src/main/osd/osd_symbols.h`
-//! - ArduPilot: `AP_OSD_MSP_DisplayPort.cpp` (translates to the INAV font layout)
+//! - ArduPilot: `AP_OSD_Backend.h` and `AP_OSD_MSP_DisplayPort.cpp`
 
 use std::collections::HashSet;
 
@@ -91,7 +91,7 @@ impl AutoMasks {
     }
 }
 
-struct SymbolSet {
+pub struct SymbolSet {
     lat: &'static [u16],
     lon: &'static [u16],
     /// Glyph printed *before* the altitude number (Betaflight). When empty the
@@ -106,11 +106,15 @@ struct SymbolSet {
     /// Maximum number of empty cells between the home icon and its number (INAV right-aligns the
     /// distance, so a short distance is padded with spaces).
     home_gap: usize,
+    /// Inclusive glyph range of the direction arrow between the home icon and the distance.
+    home_arrow: Option<(u16, u16)>,
     /// Inclusive glyph ranges that are part of a number besides ASCII digits, '-' and '.'
     extra_number_glyphs: &'static [(u16, u16)],
     /// Maximum number of empty cells between a coordinate symbol and its number
     /// (ArduPilot right-aligns the integer part with spaces).
     coordinate_gap: usize,
+    /// Look for PLUS CODE coordinates, which have no symbol of their own.
+    plus_codes: bool,
     /// Label of the "maximum altitude" row on the post-flight stats screen, which is plain text.
     /// The row position is not fixed (it depends on the enabled stats and the stats page) so the
     /// row is found by its label.
@@ -130,9 +134,11 @@ const INAV: SymbolSet = SymbolSet {
     home_symbol: &[0x10],
     home_unit: &[0x7A, 0x7E, 0x7F, 0x80, 0x81],
     home_gap: 3,
+    home_arrow: None,
     // SYM_ZERO_HALF_TRAILING_DOT / SYM_ZERO_HALF_LEADING_DOT: digits with the decimal point embedded
     extra_number_glyphs: &[(0xA1, 0xAA), (0xB1, 0xBA)],
     coordinate_gap: 0,
+    plus_codes: false,
     stats_altitude_label: Some(STATS_ALTITUDE_LABEL),
     // "MAX DISTANCE" is INAV 7 and also matches "MAX DISTANCE FROM <home>" of INAV 8 and 9.
     // "DISTANCE FROM <home>" is what INAV 8 and 9 draw on non-HD screens.
@@ -140,20 +146,53 @@ const INAV: SymbolSet = SymbolSet {
     stats_home_distance_labels: &["MAX DISTANCE", "DISTANCE FROM"],
 };
 
-const ARDUPILOT: SymbolSet = SymbolSet {
+// ArduPilot can send three different symbol sets and the `.osd` header does not say which one was
+// used, so `symbols_for` picks the one that fits the recording.
+
+/// ArduPilot's own symbols.
+const ARDUPILOT_NATIVE: SymbolSet = SymbolSet {
+    lat: &[0xA6],
+    lon: &[0xA7],
+    altitude_prefix: &[],
+    // SYM_ALT_M, SYM_ALT_FT
+    altitude_unit: &[0xB1, 0xB3],
+    // SYM_HOME, a direction arrow, then the distance in SYM_M, SYM_KM, SYM_FT, SYM_MI or SYM_NM
+    home_symbol: &[0xBF],
+    home_arrow: Some((0x60, 0x6F)),
+    home_unit: &[0xB9, 0xBA, 0x0F, 0xBB, 0xF1],
+    home_gap: 3,
+    // Digits with the decimal point embedded
+    extra_number_glyphs: &[(0xC0, 0xC9), (0xD0, 0xD9)],
+    coordinate_gap: 3,
+    plus_codes: true,
+    stats_altitude_label: Some("MAX ALT"),
+    stats_home_distance_labels: &["MAX \u{BF}DIST"],
+};
+
+/// ArduPilot sending INAV symbols.
+const ARDUPILOT_INAV: SymbolSet = SymbolSet {
+    altitude_unit: &[0x76, 0x78],
+    home_symbol: &[0x10],
+    // The arrows are on the second page of the font
+    home_arrow: Some((0x13C, 0x14B)),
+    home_unit: &[0x82, 0x83, 0x74, 0x84, 0x85],
+    extra_number_glyphs: &[(0xA1, 0xAA), (0xB1, 0xBA)],
     lat: &[0x03],
     lon: &[0x04],
-    altitude_prefix: &[],
-    altitude_unit: &[0x76, 0x77, 0x78, 0x79],
-    // ArduPilot's home element is only an icon with a direction arrow, there is no distance
-    home_symbol: &[],
-    home_unit: &[],
-    home_gap: 0,
+    stats_home_distance_labels: &["MAX \u{10}DIST"],
+    ..ARDUPILOT_NATIVE
+};
+
+/// ArduPilot sending Betaflight symbols.
+const ARDUPILOT_BETAFLIGHT: SymbolSet = SymbolSet {
+    lat: &[0x89],
+    lon: &[0x98],
+    altitude_unit: &[0x0C, 0x0F],
+    home_symbol: &[0x11],
+    home_unit: &[0x0C, 0x7D, 0x0F, 0x7E, 0xF1],
     extra_number_glyphs: &[],
-    coordinate_gap: 3,
-    // ArduPilot's stats screen has icons instead of text labels
-    stats_altitude_label: None,
-    stats_home_distance_labels: &[],
+    stats_home_distance_labels: &["MAX \u{11}DIST"],
+    ..ARDUPILOT_NATIVE
 };
 
 const BETAFLIGHT: SymbolSet = SymbolSet {
@@ -167,8 +206,10 @@ const BETAFLIGHT: SymbolSet = SymbolSet {
     home_symbol: &[0x11],
     home_unit: &[0x0C, 0x7D, 0x0F, 0x7E],
     home_gap: 0,
+    home_arrow: None,
     extra_number_glyphs: &[],
     coordinate_gap: 0,
+    plus_codes: false,
     stats_altitude_label: Some(STATS_ALTITUDE_LABEL),
     stats_home_distance_labels: &["MAX DISTANCE"],
 };
@@ -179,13 +220,35 @@ const STATS_ALTITUDE_LABEL: &str = "MAX ALTITUDE";
 const MAX_COORDINATE_GLYPHS: usize = 14;
 const MAX_ALTITUDE_GLYPHS: usize = 8;
 
-fn symbol_set(firmware: &FcFirmware) -> Option<&'static SymbolSet> {
+/// The symbol sets a firmware can use.
+fn symbol_sets(firmware: &FcFirmware) -> &'static [&'static SymbolSet] {
     match firmware {
-        FcFirmware::Inav => Some(&INAV),
-        FcFirmware::ArduPilot => Some(&ARDUPILOT),
-        FcFirmware::Betaflight => Some(&BETAFLIGHT),
-        _ => None,
+        FcFirmware::Inav => &[&INAV],
+        FcFirmware::ArduPilot => &[&ARDUPILOT_NATIVE, &ARDUPILOT_INAV, &ARDUPILOT_BETAFLIGHT],
+        FcFirmware::Betaflight => &[&BETAFLIGHT],
+        _ => &[],
     }
+}
+
+/// The symbol set of a recording. When the firmware has several, this is the one that finds the
+/// most: coordinates and home distance count first, altitude units alone are a weaker hint.
+pub fn symbols_for<'a>(
+    frames: impl Iterator<Item = &'a [Glyph]> + Clone,
+    firmware: &FcFirmware,
+) -> Option<&'static SymbolSet> {
+    let sets = symbol_sets(firmware);
+    if sets.len() < 2 {
+        return sets.first().copied();
+    }
+    let score = |set: &SymbolSet| {
+        frames.clone().fold((0usize, 0usize), |(strong, weak), glyphs| {
+            let masks = detect_with(glyphs, set);
+            let found = usize::from(!masks.gps.is_empty()) + usize::from(!masks.home_distance.is_empty());
+            (strong + found, weak + usize::from(!masks.altitude.is_empty()))
+        })
+    };
+    // `rev` so that the first set wins a tie
+    sets.iter().rev().copied().max_by_key(|set| score(set))
 }
 
 struct Grid {
@@ -289,11 +352,21 @@ fn mask_altitude_by_prefix(set: &SymbolSet, grid: &Grid, x: i32, y: usize, out: 
 fn mask_home_distance(set: &SymbolSet, grid: &Grid, x: i32, y: usize, out: &mut HashSet<GridPosition>) {
     // The home icon is also part of the "MAX DISTANCE FROM <home>" label on the stats screen, so it
     // only counts as the distance to home when a number follows it, after at most a few padding cells.
-    let mut cursor = skip_padding(grid, x, y, set.home_gap);
+    let mut number_after = x;
+    if let Some((first, last)) = set.home_arrow {
+        if !(first..=last).contains(&grid.get(x + 1, y)) {
+            return;
+        }
+        number_after += 1;
+    }
+    let mut cursor = skip_padding(grid, number_after, y, set.home_gap);
     if !is_number_glyph(set, grid.get(cursor, y)) {
         return;
     }
     out.insert(pos(x, y));
+    if set.home_arrow.is_some() {
+        out.insert(pos(x + 1, y));
+    }
     let mut count = 0;
     while is_number_glyph(set, grid.get(cursor, y)) && count < MAX_ALTITUDE_GLYPHS {
         out.insert(pos(cursor, y));
@@ -305,15 +378,15 @@ fn mask_home_distance(set: &SymbolSet, grid: &Grid, x: i32, y: usize, out: &mut 
     }
 }
 
-/// Find the x position of `label` (ASCII text, spaces are empty cells) in row `y`.
+/// Find the x position of `label` (one character per glyph, spaces are empty cells) in row `y`.
 fn find_label(grid: &Grid, y: usize, label: &str) -> Option<i32> {
     (0..GRID_WIDTH as i32).find(|&x0| {
-        label.bytes().enumerate().all(|(i, byte)| {
+        label.chars().enumerate().all(|(i, character)| {
             let glyph = grid.get(x0 + i as i32, y);
-            if byte == b' ' {
+            if character == ' ' {
                 glyph == 0
             } else {
-                glyph == byte as u16
+                glyph as u32 == character as u32
             }
         })
     })
@@ -330,7 +403,7 @@ fn find_stats_value(grid: &Grid, labels: &[&str]) -> StatsValue {
         else {
             continue;
         };
-        let label_end = label_x + label.len() as i32;
+        let label_end = label_x + label.chars().count() as i32;
         let start = (label_end..GRID_WIDTH as i32)
             .find(|&x| grid.get(x, y) == b':' as u16)
             .map_or(label_end, |separator| separator + 1);
@@ -347,13 +420,58 @@ fn find_stats_value(grid: &Grid, labels: &[&str]) -> StatsValue {
     value
 }
 
+/// The cells of PLUS CODE coordinates, such as "9F2P4Q7X+8H", one list per code.
+fn find_plus_codes(grid: &Grid) -> Vec<Vec<GridPosition>> {
+    let is_code_glyph = |glyph: u16| matches!(glyph, 0x30..=0x39 | 0x41..=0x5A);
+    let mut codes = Vec::new();
+    for y in 0..GRID_HEIGHT {
+        for plus in 0..GRID_WIDTH as i32 {
+            if grid.get(plus, y) != b'+' as u16 {
+                continue;
+            }
+            let mut start = plus;
+            while is_code_glyph(grid.get(start - 1, y)) {
+                start -= 1;
+            }
+            let mut end = plus + 1;
+            while is_code_glyph(grid.get(end, y)) {
+                end += 1;
+            }
+            // Short codes have 4 characters before the '+', full codes 8
+            if plus - start >= 4 && end - plus > 2 {
+                codes.push((start..end).map(|x| pos(x, y)).collect());
+            }
+        }
+    }
+    codes
+}
+
 /// Find everything that can be hidden in one OSD frame.
+#[cfg(test)]
 pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
+    symbols_for(std::iter::once(glyphs), firmware)
+        .map(|set| detect_with(glyphs, set))
+        .unwrap_or_default()
+}
+
+/// Find everything that can be hidden in one OSD frame that uses the symbols of `set`.
+pub fn detect_with(glyphs: &[Glyph], set: &SymbolSet) -> AutoMasks {
     let mut masks = AutoMasks::default();
-    let Some(set) = symbol_set(firmware) else {
-        return masks;
-    };
     let grid = Grid::new(glyphs);
+
+    // The stats rows come first: their values are replaced, so the flight rules must not also
+    // blank them when they end in an altitude unit
+    if let Some(label) = set.stats_altitude_label {
+        masks.stats_altitude = find_stats_value(&grid, &[label]);
+    }
+    masks.stats_home_distance = find_stats_value(&grid, set.stats_home_distance_labels);
+    let stats_rows: HashSet<u32> = masks
+        .stats_altitude
+        .starts
+        .iter()
+        .chain(&masks.stats_home_distance.starts)
+        .map(|start| start.y)
+        .collect();
 
     for glyph in glyphs {
         let (x, y) = (glyph.grid_position.x as i32, glyph.grid_position.y as usize);
@@ -364,6 +482,8 @@ pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
             if set.lat.contains(&index) {
                 masks.gps_starts.push(glyph.grid_position);
             }
+        } else if stats_rows.contains(&glyph.grid_position.y) {
+            continue;
         } else if !set.altitude_prefix.is_empty() {
             if set.altitude_prefix.contains(&index) {
                 mask_altitude_by_prefix(set, &grid, x, y, &mut masks.altitude);
@@ -375,10 +495,16 @@ pub fn detect(glyphs: &[Glyph], firmware: &FcFirmware) -> AutoMasks {
             mask_home_distance(set, &grid, x, y, &mut masks.home_distance);
         }
     }
-    if let Some(label) = set.stats_altitude_label {
-        masks.stats_altitude = find_stats_value(&grid, &[label]);
+    if set.plus_codes {
+        // The text is shown once: by the latitude if there is one, else by the PLUS CODE
+        let has_latitude = !masks.gps_starts.is_empty();
+        for code in find_plus_codes(&grid) {
+            if !has_latitude {
+                masks.gps_starts.extend(code.first().copied());
+            }
+            masks.gps.extend(code);
+        }
     }
-    masks.stats_home_distance = find_stats_value(&grid, set.stats_home_distance_labels);
     masks
 }
 
@@ -727,6 +853,84 @@ mod tests {
         assert!(m.replacements(&options).is_empty(), "nothing when GPS is shown");
     }
 
+    /// A frame laid out like a real ArduPilot recording with its own symbols. All values are made up.
+    fn ardupilot_frame() -> Vec<Glyph> {
+        let mut lat = vec![Some(0xA6), None, None];
+        lat.extend(s("1"));
+        lat.extend([Some(0xC4), Some(0xD1)]);
+        lat.extend(s("234567"));
+        let mut glyphs = row(16, 38, &lat);
+        let mut lon = vec![Some(0xA7), None];
+        lon.extend(s("12345+AB67"));
+        glyphs.extend(row(17, 38, &lon));
+        // Home icon, arrow and 656 m
+        let mut home = vec![Some(0xBF), Some(0x68), None];
+        home.extend(s("656"));
+        home.push(Some(0xB9));
+        glyphs.extend(row(1, 23, &home));
+        // Altitude 146 m
+        let mut altitude = s("146");
+        altitude.push(Some(0xB1));
+        glyphs.extend(row(10, 40, &altitude));
+        glyphs
+    }
+
+    #[test]
+    fn ardupilot_native_flight_elements() {
+        let m = detect(&ardupilot_frame(), &FcFirmware::ArduPilot);
+        assert!(masked(&m.gps, 16, 41..50), "latitude");
+        assert!(masked(&m.gps, 17, 40..50), "longitude row with PLUS CODE");
+        assert!(masked(&m.home_distance, 1, 23..25) && masked(&m.home_distance, 1, 26..30));
+        assert!(masked(&m.altitude, 10, 40..44));
+        assert_eq!(m.gps_starts, vec![at(38, 16)], "text only on the latitude");
+    }
+
+    #[test]
+    fn ardupilot_native_stats_replaced_and_travelled_distance_kept() {
+        let text_row = |y, text: &str, unit: u16| {
+            let mut cells = s(text);
+            cells.push(Some(unit));
+            row(y, 4, &cells)
+        };
+        let mut glyphs = text_row(9, "MAX  DIST  1023", 0xB9);
+        glyphs.push(Glyph {
+            index: 0xBF,
+            grid_position: at(8, 9),
+        });
+        glyphs.extend(text_row(10, "MAX ALT     206", 0xB1));
+        glyphs.extend(text_row(8, "TRV A/G     176", 0xBA));
+        let m = detect(&glyphs, &FcFirmware::ArduPilot);
+
+        assert_eq!(m.stats_home_distance.hidden.len(), 5);
+        assert_eq!(m.stats_altitude.hidden.len(), 4);
+        assert!(m.altitude.is_empty(), "the flight rules leave stats rows alone");
+        assert!(m.home_distance.is_empty() && m.gps.is_empty());
+        assert!(m.stats_altitude.hidden.iter().all(|p| p.y == 10));
+    }
+
+    #[test]
+    fn ardupilot_plus_code_alone_gets_the_text() {
+        let m = detect(&row(5, 10, &s("9F2P4Q7X+8H")), &FcFirmware::ArduPilot);
+        assert!(masked(&m.gps, 5, 10..21));
+        assert_eq!(m.gps_starts, vec![at(10, 5)]);
+        // Too short to be a code
+        assert!(detect(&row(5, 10, &s("AB+CD")), &FcFirmware::ArduPilot).gps.is_empty());
+    }
+
+    #[test]
+    fn ardupilot_symbol_set_is_chosen_from_the_recording() {
+        let mut inav_home = vec![Some(0x10), Some(0x13D), None];
+        inav_home.extend(s("42"));
+        inav_home.push(Some(0x82));
+        let m = detect(&row(2, 3, &inav_home), &FcFirmware::ArduPilot);
+        assert!(masked(&m.home_distance, 2, 3..5) && masked(&m.home_distance, 2, 6..9));
+
+        let mut betaflight = vec![Some(0x89), None];
+        betaflight.extend(s("52.1234567"));
+        let m = detect(&row(2, 3, &betaflight), &FcFirmware::ArduPilot);
+        assert!(masked(&m.gps, 2, 5..15));
+    }
+
     #[test]
     fn betaflight_stats_rows_replaced() {
         let mut glyphs = stats_row(3, "MAX ALTITUDE", 8, 26, &s("69.0"));
@@ -741,10 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_rows_not_touched_for_ardupilot_or_partial_label() {
-        let mut glyphs = stats_row(6, "MAX ALTITUDE", 6, 32, &s("69"));
-        glyphs.extend(stats_row(7, "MAX DISTANCE FROM", 6, 32, &s("477")));
-        assert!(detect(&glyphs, &FcFirmware::ArduPilot).is_empty());
+    fn partial_stats_label_is_not_matched() {
         // "MAX ALTITUDE" must match completely, e.g. not "MAX ALT" or another label
         let glyphs = stats_row(6, "MAX ALT", 6, 32, &s("69"));
         assert!(detect(&glyphs, &FcFirmware::Inav).is_empty());

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - ardupilot
     tags-ignore:
       - "**"
   workflow_call:

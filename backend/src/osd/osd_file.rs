@@ -52,8 +52,11 @@ impl OsdFile {
             .collect::<Vec<Frame>>();
 
         // Find the GPS coordinates, altitude and home distance in every frame so they can be hidden
-        for frame in &mut frames {
-            frame.auto_masks = auto_mask::detect(&frame.glyphs, &fc_firmware);
+        let symbols = auto_mask::symbols_for(frames.iter().map(|frame| frame.glyphs.as_slice()), &fc_firmware);
+        if let Some(symbols) = symbols {
+            for frame in &mut frames {
+                frame.auto_masks = auto_mask::detect_with(&frame.glyphs, symbols);
+            }
         }
 
         let frame_interval = (frames.last().unwrap().time_millis - frames.first().unwrap().time_millis) as f32
