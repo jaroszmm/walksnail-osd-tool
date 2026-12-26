@@ -26,7 +26,7 @@ jobs:
           tool: parse-changelog
 
       - name: Generate release notes
-        run: parse-changelog ${{ github.workspace }}/CHANGELOG.md > ${{ github.workspace }}-release_notes.md
+        run: parse-changelog ${{ github.workspace }}/CHANGELOG.md "${GITHUB_REF_NAME#v}" > ${{ github.workspace }}-release_notes.md
 
       - name: Download artifacts
         id: download
@@ -36,10 +36,17 @@ jobs:
           merge-multiple: true
           path: ${{ github.workspace }}/_deploy/artifacts
 
+      # Release files have to be files, so pack the portable folder
+      - name: Zip portable build
+        run: |
+          cd ${{ steps.download.outputs.download-path }}
+          zip -r walksnail-osd-tool-windows-portable.zip walksnail-osd-tool-portable
+          rm -r walksnail-osd-tool-portable
+
       - name: Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             ${{ steps.download.outputs.download-path }}/*
-          draft: true
+          draft: false
           body_path: ${{ github.workspace }}-release_notes.md

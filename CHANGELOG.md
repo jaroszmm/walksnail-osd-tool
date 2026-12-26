@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+
+### Added
+
+- Automatic hiding of GPS coordinates, altitude and home distance, with an FAA mode switch (INAV 7 and newer on the stats screen).
+- Own replacement text for hidden stats values, and optionally in place of the latitude.
+- Ranges with their own settings on a timeline, including no OSD at all.
+- Go to a time or video frame number in the preview, and save the preview frame as an image.
+- Option to match the source video settings when rendering.
+- Portable Windows build.
+
+### Changed
+
+- Dark theme by default, slider switches and collapsible option columns beside the preview.
+- Update checks look for releases of this fork.
+
 ## [0.3.0] - 2024-03-23
 
 ### Added

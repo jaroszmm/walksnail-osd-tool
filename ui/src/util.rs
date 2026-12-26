@@ -282,7 +282,7 @@ pub mod build_info {
     }
 
     pub fn get_version() -> Build {
-        let version: Option<Version> = option_env!("GIT_VERSION").and_then(|s| Version::parse(s).ok());
+        let version: Option<Version> = option_env!("GIT_VERSION").and_then(parse_tag);
         let short_hash: Option<&'static str> = option_env!("GIT_COMMIT_HASH");
 
         match (version, short_hash.map(|s| s.to_string())) {
@@ -290,6 +290,11 @@ pub mod build_info {
             (None, Some(commit)) => Build::Dev { commit },
             _ => Build::Unknown,
         }
+    }
+
+    /// The version in a release tag such as "v0.4.0".
+    pub(super) fn parse_tag(tag: &str) -> Option<Version> {
+        Version::parse(tag.trim().trim_start_matches('v')).ok()
     }
 
     pub fn get_compiler() -> &'static str {
@@ -309,7 +314,7 @@ pub fn check_updates() -> Result<Option<GitHubReleaseItem>, LookupError> {
     } = build_info::get_version()
     {
         let github = github_release_check::GitHub::new().unwrap();
-        let releases = github.query("avsaase/walksnail-osd-tool")?;
+        let releases = github.query("jaroszmm/walksnail-osd-tool")?;
         let update_target = releases
             .iter()
             .find(|release| {
@@ -401,6 +406,12 @@ pub fn toggle<'a>(on: &'a mut bool, label: &'a str) -> impl egui::Widget + 'a {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_is_read_from_release_tag() {
+        let version = super::build_info::parse_tag("v0.4.0").unwrap();
+        assert_eq!(version.to_string(), "0.4.0");
+    }
+
     use super::*;
 
     fn version(version: &str) -> Version {
