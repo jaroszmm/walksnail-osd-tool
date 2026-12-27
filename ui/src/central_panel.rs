@@ -6,13 +6,14 @@ use backend::{
     util::Coordinates,
 };
 use egui::{
-    vec2, Align, Button, CentralPanel, Color32, CursorIcon, Grid, Image, Layout, Rect, RichText, ScrollArea, Sense,
-    Slider, Stroke, TextEdit, Ui, Vec2,
+    vec2, Align, Button, CentralPanel, Color32, CursorIcon, FontId, Grid, Image, Layout, Rect, RichText, ScrollArea,
+    Sense, Slider, Stroke, TextEdit, TextureHandle, Ui, Vec2,
 };
 
 use crate::{
     osd_preview::{calculate_horizontal_offset, calculate_vertical_offset},
     util::{card, section, toggle, tooltip_text},
+    video_preview::preview_size,
     WalksnailOsdTool,
 };
 
@@ -383,6 +384,53 @@ impl WalksnailOsdTool {
         }
     }
 
+    /// The background (video or plain) with the OSD on top of it.
+    fn paint_preview(&mut self, ui: &mut Ui, ctx: &egui::Context, rect: Rect, osd_texture: &TextureHandle) {
+        let chroma_key = self.render_settings.use_chroma_key;
+        let background = if self.osd_preview.show_video && chroma_key {
+            let [r, g, b] = self.render_settings.chroma_key.map(|c| (c * 255.0) as u8);
+            Color32::from_rgb(r, g, b)
+        } else {
+            Color32::LIGHT_GRAY
+        };
+        ui.painter().rect_filled(rect, 0.0, background);
+
+        let show_video = self.osd_preview.show_video && !chroma_key;
+        if show_video {
+            if let Some(video_info) = &self.video_info {
+                let (width, height) = preview_size(video_info.width, video_info.height);
+                if let Some(request) = self.preview_frame_request(width, height) {
+                    self.osd_preview.video.request(request, ctx);
+                }
+            }
+            self.osd_preview.video.poll(ctx);
+            if let Some(texture) = self.osd_preview.video.texture() {
+                Image::new(texture).paint_at(ui, rect);
+            }
+        }
+
+        Image::new(osd_texture).paint_at(ui, rect);
+
+        if show_video {
+            let message = if self.osd_preview.video.is_loading() {
+                Some("Loading video...")
+            } else if self.osd_preview.video.error().is_some() {
+                Some("This video frame could not be read")
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(message.into(), FontId::proportional(13.0), Color32::WHITE);
+                let position = rect.right_top() + vec2(-galley.size().x - 10.0, 8.0);
+                let box_rect = Rect::from_min_size(position, galley.size()).expand(4.0);
+                ui.painter().rect_filled(box_rect, 4.0, Color32::from_black_alpha(170));
+                ui.painter().galley(position, galley, Color32::WHITE);
+            }
+        }
+    }
+
     fn osd_preview(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if let (Some(handle), Some(video_info)) = (&self.osd_preview.texture_handle, &self.video_info) {
             let aspect_ratio = video_info.width as f32 / video_info.height as f32;
@@ -398,8 +446,9 @@ impl WalksnailOsdTool {
                 .min(video_info.width as f32);
             let preview_width = (largest_width * self.osd_preview.size_percent / 100.0).max(100.0);
             let preview_height = preview_width / aspect_ratio;
-            let image = Image::new(handle).fit_to_exact_size(Vec2::new(preview_width, preview_height));
-            let rect = ui.add(image.bg_fill(Color32::LIGHT_GRAY)).rect;
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_width, preview_height), Sense::hover());
+            let osd_texture = handle.clone();
+            self.paint_preview(ui, ctx, rect, &osd_texture);
 
             if self.osd_preview.mask_edit_mode_enabled {
                 self.draw_grid(ui, ctx, rect);
@@ -433,6 +482,11 @@ impl WalksnailOsdTool {
             });
 
             ui.horizontal(|ui| {
+                ui.add(toggle(&mut self.osd_preview.show_video, "Show video"))
+                    .on_hover_text(tooltip_text(
+                        "Show the video behind the OSD. Turn it off to see the OSD alone; a saved image then has a transparent background.",
+                    ));
+                ui.add_space(12.0);
                 ui.label("Size");
                 ui.spacing_mut().slider_width = 120.0;
                 ui.add(
@@ -446,7 +500,7 @@ impl WalksnailOsdTool {
                         if ui
                             .button("Save frame as image")
                             .on_hover_text(tooltip_text(
-                                "Save the previewed frame with the OSD (and SRT data) as a PNG image with a transparent background, for example the stats screen to use in a post or in a video editor.",
+                                "Save what the preview shows as a PNG image at the size of the video. With \"Show video\" off the background is transparent, for example to use the stats screen in a video editor.",
                             ))
                             .clicked()
                         {

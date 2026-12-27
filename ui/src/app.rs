@@ -5,6 +5,7 @@ use std::{
 
 use backend::{
     config::AppConfig,
+    ffmpeg::{grab_frame, seek_time_secs},
     ffmpeg::{Encoder, FromFfmpegMessage, RenderSettings, ToFfmpegMessage, VideoInfo},
     font::{self, FontFile},
     osd::{OsdFile, OsdOptions},
@@ -23,6 +24,7 @@ use crate::{
     render_ranges::RenderRanges,
     render_status::RenderStatus,
     util::{set_custom_fonts, set_style, toggle},
+    video_preview::{FrameRequest, VideoPreview},
 };
 
 #[derive(Default)]
@@ -130,6 +132,10 @@ pub struct OsdPreview {
     pub position_text: String,
     /// While a step button is held: when it was pressed and when it last stepped (seconds)
     pub held: Option<(f64, f64)>,
+    /// Show the video behind the OSD
+    #[derivative(Default(value = "true"))]
+    pub show_video: bool,
+    pub video: VideoPreview,
 }
 
 pub struct UiDimensions {
@@ -225,19 +231,32 @@ impl WalksnailOsdTool {
 
     /// The previewed frame with the OSD and SRT data on a transparent background.
     pub fn osd_preview_image(&self) -> Option<image::RgbaImage> {
-        if let (Some(video_info), Some(osd_file), Some(font_file), Some(srt_file)) =
-            (&self.video_info, &self.osd_file, &self.font_file, &self.srt_file)
-        {
+        let video_info = self.video_info.as_ref()?;
+        self.draw_on(image::RgbaImage::new(video_info.width, video_info.height))
+    }
+
+    /// Draw the OSD and SRT data of the previewed frame on an image of the size of the video.
+    fn draw_on(&self, image: image::RgbaImage) -> Option<image::RgbaImage> {
+        if let (Some(osd_file), Some(font_file)) = (&self.osd_file, &self.font_file) {
             // What is rendered in the range of the previewed frame
             let settings = self.preview_settings();
+            // The SRT data that is shown at this moment of the video
+            let srt_frame = self.srt_file.as_ref().and_then(|srt_file| {
+                let time = self.preview_video_time().unwrap_or(0.0);
+                srt_file
+                    .frames
+                    .iter()
+                    .take_while(|frame| frame.start_time_secs < time)
+                    .last()
+                    .or(srt_file.frames.first())
+            });
             Some(create_osd_preview(
-                video_info.width,
-                video_info.height,
+                image,
                 osd_file
                     .frames
                     .get(self.osd_preview.preview_frame as usize - 1)
                     .unwrap(),
-                srt_file.frames.last().unwrap(),
+                srt_frame,
                 font_file,
                 self.srt_font.as_ref().unwrap(),
                 settings.draw_osd.then_some(&settings.osd_options),
@@ -313,16 +332,66 @@ impl WalksnailOsdTool {
         }
     }
 
-    /// Save the previewed frame as a PNG image with a transparent background.
+    /// The video picture that belongs to the previewed frame, at the given size.
+    pub fn preview_frame_request(&self, width: u32, height: u32) -> Option<FrameRequest> {
+        let video_info = self.video_info.as_ref()?;
+        Some(FrameRequest {
+            ffmpeg_path: self.dependencies.ffmpeg_path.clone(),
+            video: self.video_file.clone()?,
+            seek_secs: seek_time_secs(
+                self.preview_video_time()?,
+                video_info.frame_rate,
+                video_info.duration.as_secs_f32(),
+            ),
+            width,
+            height,
+        })
+    }
+
+    /// What the preview shows, at the full size of the video.
+    fn preview_image_with_video(&self) -> Result<image::RgbaImage, String> {
+        let video_info = self.video_info.as_ref().ok_or("No video loaded")?;
+        let (width, height) = (video_info.width, video_info.height);
+        let background = if self.render_settings.use_chroma_key {
+            let [r, g, b] = self.render_settings.chroma_key.map(|c| (c * 255.0) as u8);
+            image::RgbaImage::from_pixel(width, height, image::Rgba([r, g, b, 255]))
+        } else {
+            let request = self.preview_frame_request(width, height).ok_or("No video loaded")?;
+            grab_frame(
+                &request.ffmpeg_path,
+                &request.video,
+                request.seek_secs,
+                request.width,
+                request.height,
+            )?
+        };
+        self.draw_on(background).ok_or_else(|| "No OSD loaded".to_string())
+    }
+
+    /// Save the previewed frame as a PNG image: with the video picture when it is shown, else with
+    /// a transparent background.
     pub fn save_preview_image(&mut self) {
-        if !self.preview_settings().draw_osd {
+        let with_video = self.osd_preview.show_video;
+        if !with_video && !self.preview_settings().draw_osd {
             self.osd_preview.status_message = Some(
                 "Nothing to save: this frame is not rendered (outside the ranges). Render the whole video to save it."
                     .into(),
             );
             return;
         }
-        let (Some(image), Some(video_path)) = (self.osd_preview_image(), &self.video_file) else {
+        let image = if with_video {
+            self.preview_image_with_video()
+        } else {
+            self.osd_preview_image().ok_or_else(|| "No OSD loaded".to_string())
+        };
+        let image = match image {
+            Ok(image) => image,
+            Err(e) => {
+                self.osd_preview.status_message = Some(format!("Failed to save the image: {e}"));
+                return;
+            }
+        };
+        let Some(video_path) = &self.video_file else {
             return;
         };
         let video_name = video_path
@@ -330,7 +399,11 @@ impl WalksnailOsdTool {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "video".into());
         let mut dialog = rfd::FileDialog::new()
-            .set_file_name(format!("{video_name}_osd_frame_{}.png", self.osd_preview.preview_frame))
+            .set_file_name(format!(
+                "{video_name}_{}_{}.png",
+                if with_video { "frame" } else { "osd_frame" },
+                self.osd_preview.preview_frame
+            ))
             .add_filter("PNG image", &["png"]);
         if let Some(directory) = video_path.parent() {
             dialog = dialog.set_directory(directory);

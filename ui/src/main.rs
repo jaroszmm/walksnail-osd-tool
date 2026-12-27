@@ -21,6 +21,7 @@ mod render_status;
 mod timeline;
 mod top_panel;
 mod util;
+mod video_preview;
 
 fn main() -> Result<(), eframe::Error> {
     let _guard = util::init_tracing();

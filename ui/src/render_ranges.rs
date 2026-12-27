@@ -234,7 +234,7 @@ impl WalksnailOsdTool {
 
     /// Time in the video that represents the frame selected in the preview: the middle of the part in
     /// which it is shown, so it does not depend on exactly where a range starts or stops.
-    fn preview_video_time(&self) -> Option<f32> {
+    pub fn preview_video_time(&self) -> Option<f32> {
         if let (Some(secs), Some(video_info)) = (self.typed_preview_secs(), &self.video_info) {
             // The middle of the video frame that starts at this time
             return Some(secs + 0.5 / video_info.frame_rate);

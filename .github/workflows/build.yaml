@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - ardupilot
+      - preview-video
     tags-ignore:
       - "**"
   workflow_call:

@@ -8,22 +8,19 @@ use image::RgbaImage;
 
 #[tracing::instrument(skip(osd_frame, srt_frame, font), level = "debug")]
 pub fn create_osd_preview(
-    width: u32,
-    height: u32,
+    mut image: RgbaImage,
     osd_frame: &osd::Frame,
-    srt_frame: &srt::SrtFrame,
+    srt_frame: Option<&srt::SrtFrame>,
     font: &font::FontFile,
     srt_font: &rusttype::Font,
     osd_options: Option<&OsdOptions>,
     srt_options: Option<&SrtOptions>,
 ) -> RgbaImage {
-    let mut image = RgbaImage::new(width, height);
-
     // `None` for the OSD or the SRT data is for a frame that is rendered without it
     if let Some(osd_options) = osd_options {
         overlay_osd(&mut image, osd_frame, font, osd_options);
     }
-    if let (Some(srt_options), Some(srt_data)) = (srt_options, &srt_frame.data) {
+    if let (Some(srt_options), Some(srt_data)) = (srt_options, srt_frame.and_then(|frame| frame.data.as_ref())) {
         overlay_srt_data(&mut image, srt_data, srt_font, srt_options);
     }
 
