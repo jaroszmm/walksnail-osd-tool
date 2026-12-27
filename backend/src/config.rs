@@ -11,12 +11,7 @@ pub struct AppConfig {
     pub srt_options: SrtOptions,
     pub render_options: RenderSettings,
     pub app_update: AppUpdate,
-    /// Font chosen by the user for firmware without a built-in one
     pub font_path: String,
-    #[serde(default)]
-    pub inav_font_path: String,
-    #[serde(default)]
-    pub ardupilot_font_path: String,
 }
 
 const CONFIG_NAME: &str = "saved_settings";

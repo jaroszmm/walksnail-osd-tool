@@ -6,7 +6,7 @@ use std::{
 use backend::{
     config::AppConfig,
     ffmpeg::{grab_frame, seek_time_secs, Encoder, FromFfmpegMessage, RenderSettings, ToFfmpegMessage, VideoInfo},
-    font::FontFile,
+    font::{self, FontFile},
     osd::{OsdFile, OsdOptions},
     srt::{SrtFile, SrtOptions},
 };
@@ -19,7 +19,6 @@ use github_release_check::{GitHubReleaseItem, LookupError};
 use poll_promise::Promise;
 
 use crate::{
-    fonts::UserFonts,
     osd_preview::create_osd_preview,
     render_ranges::RenderRanges,
     render_status::RenderStatus,
@@ -34,7 +33,6 @@ pub struct WalksnailOsdTool {
     pub video_info: Option<VideoInfo>,
     pub osd_file: Option<OsdFile>,
     pub font_file: Option<FontFile>,
-    pub user_fonts: UserFonts,
     pub srt_file: Option<SrtFile>,
     pub ui_dimensions: UiDimensions,
     pub to_ffmpeg_sender: Option<Sender<ToFfmpegMessage>>,
@@ -79,15 +77,9 @@ impl WalksnailOsdTool {
         let srt_options = saved_settings.srt_options;
         let osd_options = saved_settings.osd_options;
 
-        // The fonts the user chose last time
-        let saved_path = |path: String| (!path.is_empty()).then(|| PathBuf::from(path));
-        let mut user_fonts = UserFonts {
-            inav: saved_path(saved_settings.inav_font_path),
-            ardupilot: saved_path(saved_settings.ardupilot_font_path),
-            other: saved_path(saved_settings.font_path),
-            unassigned: None,
-        };
-        let font_file = user_fonts.font_for(None);
+        // Load last used font file
+        let font_path = PathBuf::from(saved_settings.font_path);
+        let font_file = font::FontFile::open(font_path).ok();
 
         let app_update = AppUpdate {
             promise: update_check_promise,
@@ -106,7 +98,6 @@ impl WalksnailOsdTool {
             osd_options,
             srt_options,
             font_file,
-            user_fonts,
             app_update,
             app_version,
             target,

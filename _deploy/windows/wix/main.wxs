@@ -61,7 +61,7 @@
 
     <Product
         Id='*'
-        Name='Walksnail OSD Tool'
+        Name='Walksnail OSD overlay and hide tool'
         UpgradeCode='E2503389-A853-4E8C-AF83-6FBEB1F9BA5A'
         Manufacturer='Alexander van Saase'
         Language='1033'
@@ -89,11 +89,11 @@
 
         <Directory Id='TARGETDIR' Name='SourceDir'>
             <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
-                <Directory Id="APPLICATIONFOLDER" Name="Walksnail OSD Tool" />
+                <Directory Id="APPLICATIONFOLDER" Name="Walksnail OSD overlay and hide tool" />
             </Directory>
 
             <Directory Id="ProgramMenuFolder">
-                <Directory Id="ApplicationProgramsFolder" Name="Walksnail OSD Tool" />
+                <Directory Id="ApplicationProgramsFolder" Name="Walksnail OSD overlay and hide tool" />
             </Directory>
         </Directory>
 
@@ -146,7 +146,7 @@
         <DirectoryRef Id="ApplicationProgramsFolder">
             <Component Id="ApplicationShortcut" Guid="6f25e6b5-8a5e-424c-a57a-19bc7508eaab">
                 <Shortcut Id="ApplicationStartMenuShortcut"
-                    Name="Walksnail OSD Tool"
+                    Name="Walksnail OSD overlay and hide tool"
                     Target="[#binary]"
                     WorkingDirectory="APPLICATIONFOLDER"
                     Icon="AppIcon" />
@@ -199,7 +199,7 @@
         <Icon Id='ProductICO' SourceFile='resources\icons\app-icon.ico' />
         <Property Id='ARPPRODUCTICON' Value='ProductICO' />
 
-        <Property Id='ARPHELPLINK' Value='https://github.com/avsaase/walksnail-osd-tool' />
+        <Property Id='ARPHELPLINK' Value='https://github.com/jaroszmm/walksnail-osd-tool' />
 
         <UI>
             <UIRef Id='WixUI_FeatureTree' />

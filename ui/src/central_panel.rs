@@ -98,6 +98,15 @@ impl WalksnailOsdTool {
     fn hide_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut changed = false;
 
+        if let Some(osd_file) = &self.osd_file {
+            ui.label(
+                RichText::new(format!("{} detected", osd_file.fc_firmware))
+                    .strong()
+                    .color(ui.visuals().hyperlink_color),
+            );
+            ui.add_space(4.0);
+        }
+
         Grid::new("hide_options").min_col_width(135.0).show(ui, |ui| {
                         let osd_on = !self.osd_options.no_osd;
                         ui.label("FAA mode").on_hover_text(tooltip_text(

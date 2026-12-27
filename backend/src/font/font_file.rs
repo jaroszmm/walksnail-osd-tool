@@ -23,20 +23,10 @@ impl FontFile {
     #[tracing::instrument(ret, err)]
     pub fn open(path: PathBuf) -> Result<Self, FontFileError> {
         let font_image = Reader::open(&path)?.decode()?;
-        Self::from_image(path, &font_image)
-    }
-
-    /// A font that is part of the program. `name` is shown in place of the file name.
-    pub fn from_bytes(name: &str, png: &[u8]) -> Result<Self, FontFileError> {
-        let font_image = image::load_from_memory(png)?;
-        Self::from_image(PathBuf::from(name), &font_image)
-    }
-
-    fn from_image(path: PathBuf, font_image: &DynamicImage) -> Result<Self, FontFileError> {
         let (width, height) = font_image.dimensions();
         let (character_size, font_type, character_count) = detect_dimensions(width, height)?;
 
-        let characters = split_characters(font_image, &character_size, &font_type, character_count);
+        let characters = split_characters(&font_image, &character_size, &font_type, character_count);
 
         Ok(Self {
             file_path: path,

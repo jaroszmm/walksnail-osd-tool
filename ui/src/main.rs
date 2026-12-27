@@ -15,7 +15,6 @@ use crate::util::check_updates;
 mod app;
 mod bottom_panel;
 mod central_panel;
-mod fonts;
 mod osd_preview;
 mod render_ranges;
 mod render_status;
@@ -72,7 +71,7 @@ fn main() -> Result<(), eframe::Error> {
     };
     tracing::info!("Starting GUI");
     eframe::run_native(
-        "Walksnail OSD Tool",
+        "Walksnail OSD overlay and hide tool",
         options,
         Box::new(move |cc| {
             Ok(Box::new(WalksnailOsdTool::new(
