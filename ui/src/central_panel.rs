@@ -6,15 +6,24 @@ use backend::{
     util::Coordinates,
 };
 use egui::{
-    vec2, Align, Button, CentralPanel, Color32, CursorIcon, Grid, Image, Layout, Rect, RichText, ScrollArea, Sense,
-    Slider, Stroke, TextEdit, Ui, Vec2,
+    vec2, Align, Button, CentralPanel, Color32, CursorIcon, FontId, Grid, Image, Layout, Rect, RichText, ScrollArea,
+    Sense, Slider, Stroke, TextEdit, TextureHandle, Ui, Vec2,
 };
 
 use crate::{
     osd_preview::{calculate_horizontal_offset, calculate_vertical_offset},
     util::{card, section, toggle, tooltip_text},
+    video_preview::preview_size,
     WalksnailOsdTool,
 };
+
+/// The tallest the preview can be: the window without the bars, the preview controls and the
+/// timeline, but at least 40% of it in a small window.
+fn preview_max_height(ctx: &egui::Context) -> f32 {
+    const OTHER_CONTENT_HEIGHT: f32 = 470.0;
+    let height = ctx.screen_rect().height();
+    (height - OTHER_CONTENT_HEIGHT).max(height * 0.4)
+}
 
 impl WalksnailOsdTool {
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
@@ -29,20 +38,18 @@ impl WalksnailOsdTool {
         });
     }
 
-    /// The preview with the options to the right of it: in two columns when there is room for
-    /// them, else in one. In a narrow window everything is below each other.
+    /// The preview with the options in one column to the right of it. In a narrow window everything
+    /// is below each other.
     fn preview_and_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        const MIN_COLUMN_WIDTH: f32 = 330.0;
+        const MIN_COLUMN_WIDTH: f32 = 420.0;
         const MIN_LEFT_WIDTH: f32 = 440.0;
 
         let total_width = ui.available_width();
         let spacing = ui.spacing().item_spacing.x;
-        if total_width < 700.0 {
+        if total_width < MIN_LEFT_WIDTH + MIN_COLUMN_WIDTH {
             card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
             ui.add_space(8.0);
-            self.first_options_column(ui, ctx, total_width);
-            ui.add_space(8.0);
-            self.second_options_column(ui, ctx, total_width);
+            self.options_column(ui, ctx, total_width);
             return;
         }
 
@@ -52,45 +59,30 @@ impl WalksnailOsdTool {
             .as_ref()
             .map(|v| v.width as f32 / v.height as f32)
             .unwrap_or(16.0 / 9.0);
-        let preview_width = ctx.screen_rect().height() * 0.4 * aspect_ratio + 24.0;
-        let two_columns = total_width >= MIN_LEFT_WIDTH + 2.0 * (MIN_COLUMN_WIDTH + spacing);
-        let columns = if two_columns { 2.0 } else { 1.0 };
-        let min_options_width = columns * (MIN_COLUMN_WIDTH + spacing);
+        let preview_width = preview_max_height(ctx) * aspect_ratio + 24.0;
         let left_width = preview_width
-            .min(total_width - min_options_width)
-            .max(MIN_LEFT_WIDTH.min(total_width - MIN_COLUMN_WIDTH - spacing));
-        let column_width = (total_width - left_width) / columns - spacing;
+            .min(total_width - MIN_COLUMN_WIDTH - spacing)
+            .max(MIN_LEFT_WIDTH);
+        let column_width = total_width - left_width - spacing;
 
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(left_width, 1.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
             });
             ui.allocate_ui_with_layout(vec2(column_width, 1.0), Layout::top_down(Align::Min), |ui| {
-                self.first_options_column(ui, ctx, column_width);
-                if !two_columns {
-                    ui.add_space(8.0);
-                    self.second_options_column(ui, ctx, column_width);
-                }
+                self.options_column(ui, ctx, column_width);
             });
-            if two_columns {
-                ui.allocate_ui_with_layout(vec2(column_width, 1.0), Layout::top_down(Align::Min), |ui| {
-                    self.second_options_column(ui, ctx, column_width);
-                });
-            }
         });
     }
 
-    fn first_options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
+    fn options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
         self.fit_sliders(ui, width);
         card(ui, "Whole video", |ui| self.hide_options(ui, ctx));
         ui.add_space(8.0);
         section(ui, "OSD Position", |ui| self.osd_position_options(ui, ctx));
         ui.add_space(8.0);
         section(ui, "Mask", |ui| self.mask_options(ui, ctx));
-    }
-
-    fn second_options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
-        self.fit_sliders(ui, width);
+        ui.add_space(8.0);
         section(ui, "SRT Options", |ui| self.srt_options(ui, ctx));
         ui.add_space(8.0);
         section(ui, "Rendering Options", |ui| self.rendering_options(ui));
@@ -105,6 +97,15 @@ impl WalksnailOsdTool {
     /// What is hidden in the whole video. The ranges can override this.
     fn hide_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut changed = false;
+
+        if let Some(osd_file) = &self.osd_file {
+            ui.label(
+                RichText::new(format!("{} detected", osd_file.fc_firmware))
+                    .strong()
+                    .color(ui.visuals().hyperlink_color),
+            );
+            ui.add_space(4.0);
+        }
 
         Grid::new("hide_options").min_col_width(135.0).show(ui, |ui| {
                         let osd_on = !self.osd_options.no_osd;
@@ -383,23 +384,70 @@ impl WalksnailOsdTool {
         }
     }
 
+    /// The background (video or plain) with the OSD on top of it.
+    fn paint_preview(&mut self, ui: &mut Ui, ctx: &egui::Context, rect: Rect, osd_texture: &TextureHandle) {
+        let chroma_key = self.render_settings.use_chroma_key;
+        let background = if self.osd_preview.show_video && chroma_key {
+            let [r, g, b] = self.render_settings.chroma_key.map(|c| (c * 255.0) as u8);
+            Color32::from_rgb(r, g, b)
+        } else {
+            Color32::LIGHT_GRAY
+        };
+        ui.painter().rect_filled(rect, 0.0, background);
+
+        let show_video = self.osd_preview.show_video && !chroma_key;
+        if show_video {
+            if let Some(video_info) = &self.video_info {
+                let (width, height) = preview_size(video_info.width, video_info.height);
+                if let Some(request) = self.preview_frame_request(width, height) {
+                    self.osd_preview.video.request(request, ctx);
+                }
+            }
+            self.osd_preview.video.poll(ctx);
+            if let Some(texture) = self.osd_preview.video.texture() {
+                Image::new(texture).paint_at(ui, rect);
+            }
+        }
+
+        Image::new(osd_texture).paint_at(ui, rect);
+
+        if show_video {
+            let message = if self.osd_preview.video.is_loading() {
+                Some("Loading video...")
+            } else if self.osd_preview.video.error().is_some() {
+                Some("This video frame could not be read")
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(message.into(), FontId::proportional(13.0), Color32::WHITE);
+                let position = rect.right_top() + vec2(-galley.size().x - 10.0, 8.0);
+                let box_rect = Rect::from_min_size(position, galley.size()).expand(4.0);
+                ui.painter().rect_filled(box_rect, 4.0, Color32::from_black_alpha(170));
+                ui.painter().galley(position, galley, Color32::WHITE);
+            }
+        }
+    }
+
     fn osd_preview(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if let (Some(handle), Some(video_info)) = (&self.osd_preview.texture_handle, &self.video_info) {
             let aspect_ratio = video_info.width as f32 / video_info.height as f32;
-            // The preview fits in the part of the panel that is visible and takes at most 40% of the
-            // window height. That keeps it from becoming huge in a large window and from being cut
-            // off in a small one.
+            // The preview fits in the part of the panel that is visible and leaves room for the
+            // timeline below it.
             let visible_width = ui
                 .available_width()
                 .min((ui.clip_rect().right() - ui.cursor().left()).max(100.0));
-            let max_height = ctx.screen_rect().height() * 0.4;
+            let max_height = preview_max_height(ctx);
             let largest_width = visible_width
                 .min(max_height * aspect_ratio)
                 .min(video_info.width as f32);
             let preview_width = (largest_width * self.osd_preview.size_percent / 100.0).max(100.0);
             let preview_height = preview_width / aspect_ratio;
-            let image = Image::new(handle).fit_to_exact_size(Vec2::new(preview_width, preview_height));
-            let rect = ui.add(image.bg_fill(Color32::LIGHT_GRAY)).rect;
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(preview_width, preview_height), Sense::hover());
+            let osd_texture = handle.clone();
+            self.paint_preview(ui, ctx, rect, &osd_texture);
 
             if self.osd_preview.mask_edit_mode_enabled {
                 self.draw_grid(ui, ctx, rect);
@@ -433,6 +481,11 @@ impl WalksnailOsdTool {
             });
 
             ui.horizontal(|ui| {
+                ui.add(toggle(&mut self.osd_preview.show_video, "Show video"))
+                    .on_hover_text(tooltip_text(
+                        "Show the video behind the OSD. Turn it off to see the OSD alone; a saved image then has a transparent background.",
+                    ));
+                ui.add_space(12.0);
                 ui.label("Size");
                 ui.spacing_mut().slider_width = 120.0;
                 ui.add(
@@ -446,7 +499,7 @@ impl WalksnailOsdTool {
                         if ui
                             .button("Save frame as image")
                             .on_hover_text(tooltip_text(
-                                "Save the previewed frame with the OSD (and SRT data) as a PNG image with a transparent background, for example the stats screen to use in a post or in a video editor.",
+                                "Save what the preview shows as a PNG image at the size of the video. With \"Show video\" off the background is transparent, for example to use the stats screen in a video editor.",
                             ))
                             .clicked()
                         {

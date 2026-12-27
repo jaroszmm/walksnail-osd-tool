@@ -21,6 +21,7 @@ mod render_status;
 mod timeline;
 mod top_panel;
 mod util;
+mod video_preview;
 
 fn main() -> Result<(), eframe::Error> {
     let _guard = util::init_tracing();
@@ -70,7 +71,7 @@ fn main() -> Result<(), eframe::Error> {
     };
     tracing::info!("Starting GUI");
     eframe::run_native(
-        "Walksnail OSD Tool",
+        "Walksnail OSD overlay and hide tool",
         options,
         Box::new(move |cc| {
             Ok(Box::new(WalksnailOsdTool::new(
