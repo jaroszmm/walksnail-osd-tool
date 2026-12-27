@@ -15,6 +15,7 @@ use crate::util::check_updates;
 mod app;
 mod bottom_panel;
 mod central_panel;
+mod fonts;
 mod osd_preview;
 mod render_ranges;
 mod render_status;

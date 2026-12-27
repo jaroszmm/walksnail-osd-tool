@@ -17,6 +17,14 @@ use crate::{
     WalksnailOsdTool,
 };
 
+/// The tallest the preview can be: the window without the bars, the preview controls and the
+/// timeline, but at least 40% of it in a small window.
+fn preview_max_height(ctx: &egui::Context) -> f32 {
+    const OTHER_CONTENT_HEIGHT: f32 = 470.0;
+    let height = ctx.screen_rect().height();
+    (height - OTHER_CONTENT_HEIGHT).max(height * 0.4)
+}
+
 impl WalksnailOsdTool {
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         CentralPanel::default().show(ctx, |ui| {
@@ -30,20 +38,18 @@ impl WalksnailOsdTool {
         });
     }
 
-    /// The preview with the options to the right of it: in two columns when there is room for
-    /// them, else in one. In a narrow window everything is below each other.
+    /// The preview with the options in one column to the right of it. In a narrow window everything
+    /// is below each other.
     fn preview_and_options(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        const MIN_COLUMN_WIDTH: f32 = 330.0;
+        const MIN_COLUMN_WIDTH: f32 = 420.0;
         const MIN_LEFT_WIDTH: f32 = 440.0;
 
         let total_width = ui.available_width();
         let spacing = ui.spacing().item_spacing.x;
-        if total_width < 700.0 {
+        if total_width < MIN_LEFT_WIDTH + MIN_COLUMN_WIDTH {
             card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
             ui.add_space(8.0);
-            self.first_options_column(ui, ctx, total_width);
-            ui.add_space(8.0);
-            self.second_options_column(ui, ctx, total_width);
+            self.options_column(ui, ctx, total_width);
             return;
         }
 
@@ -53,45 +59,30 @@ impl WalksnailOsdTool {
             .as_ref()
             .map(|v| v.width as f32 / v.height as f32)
             .unwrap_or(16.0 / 9.0);
-        let preview_width = ctx.screen_rect().height() * 0.4 * aspect_ratio + 24.0;
-        let two_columns = total_width >= MIN_LEFT_WIDTH + 2.0 * (MIN_COLUMN_WIDTH + spacing);
-        let columns = if two_columns { 2.0 } else { 1.0 };
-        let min_options_width = columns * (MIN_COLUMN_WIDTH + spacing);
+        let preview_width = preview_max_height(ctx) * aspect_ratio + 24.0;
         let left_width = preview_width
-            .min(total_width - min_options_width)
-            .max(MIN_LEFT_WIDTH.min(total_width - MIN_COLUMN_WIDTH - spacing));
-        let column_width = (total_width - left_width) / columns - spacing;
+            .min(total_width - MIN_COLUMN_WIDTH - spacing)
+            .max(MIN_LEFT_WIDTH);
+        let column_width = total_width - left_width - spacing;
 
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(left_width, 1.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, "Preview", |ui| self.osd_preview(ui, ctx));
             });
             ui.allocate_ui_with_layout(vec2(column_width, 1.0), Layout::top_down(Align::Min), |ui| {
-                self.first_options_column(ui, ctx, column_width);
-                if !two_columns {
-                    ui.add_space(8.0);
-                    self.second_options_column(ui, ctx, column_width);
-                }
+                self.options_column(ui, ctx, column_width);
             });
-            if two_columns {
-                ui.allocate_ui_with_layout(vec2(column_width, 1.0), Layout::top_down(Align::Min), |ui| {
-                    self.second_options_column(ui, ctx, column_width);
-                });
-            }
         });
     }
 
-    fn first_options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
+    fn options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
         self.fit_sliders(ui, width);
         card(ui, "Whole video", |ui| self.hide_options(ui, ctx));
         ui.add_space(8.0);
         section(ui, "OSD Position", |ui| self.osd_position_options(ui, ctx));
         ui.add_space(8.0);
         section(ui, "Mask", |ui| self.mask_options(ui, ctx));
-    }
-
-    fn second_options_column(&mut self, ui: &mut Ui, ctx: &egui::Context, width: f32) {
-        self.fit_sliders(ui, width);
+        ui.add_space(8.0);
         section(ui, "SRT Options", |ui| self.srt_options(ui, ctx));
         ui.add_space(8.0);
         section(ui, "Rendering Options", |ui| self.rendering_options(ui));
@@ -434,13 +425,12 @@ impl WalksnailOsdTool {
     fn osd_preview(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if let (Some(handle), Some(video_info)) = (&self.osd_preview.texture_handle, &self.video_info) {
             let aspect_ratio = video_info.width as f32 / video_info.height as f32;
-            // The preview fits in the part of the panel that is visible and takes at most 40% of the
-            // window height. That keeps it from becoming huge in a large window and from being cut
-            // off in a small one.
+            // The preview fits in the part of the panel that is visible and leaves room for the
+            // timeline below it.
             let visible_width = ui
                 .available_width()
                 .min((ui.clip_rect().right() - ui.cursor().left()).max(100.0));
-            let max_height = ctx.screen_rect().height() * 0.4;
+            let max_height = preview_max_height(ctx);
             let largest_width = visible_width
                 .min(max_height * aspect_ratio)
                 .min(video_info.width as f32);

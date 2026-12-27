@@ -153,6 +153,9 @@ impl WalksnailOsdTool {
             self.video_info = None;
             self.osd_file = None;
             self.font_file = None;
+            // Back to the built-in fonts
+            self.user_fonts = Default::default();
+            self.config_changed = Some(std::time::Instant::now());
             self.srt_file = None;
             self.osd_preview.texture_handle = None;
             self.osd_preview.preview_frame = 1;
